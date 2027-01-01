@@ -20,6 +20,10 @@ func _ready() -> void:
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_car.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_ON
 
+	add_to_group("settings")
+	apply_settings()
+	get_window().size_changed.connect(apply_settings)
+
 	var spawn := Vector3(0.0, _world.height_at_local(Vector3.ZERO) + 1.2, 0.0)
 	_car.place(Transform3D(Basis(Vector3.UP, _world.spawn_yaw), spawn))
 	_car.freeze = true
@@ -38,6 +42,10 @@ func _ready() -> void:
 	_cover.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_cover.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(_cover)
+
+
+func apply_settings() -> void:
+	Settings.apply_window(get_window())
 
 
 func _process(_delta: float) -> void:

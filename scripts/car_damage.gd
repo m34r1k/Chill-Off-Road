@@ -111,7 +111,7 @@ func _process(delta: float) -> void:
 	# A brief, smooth camera shake after a crash: small, and gone in a moment.
 	_shake = move_toward(_shake, 0.0, delta * 2.2)
 	var t := Time.get_ticks_msec() * 0.001
-	var amount := _shake * _shake * 0.12
+	var amount: float = _shake * _shake * 0.12 * Settings.read("camera_shake")
 	_camera.h_offset = (sin(t * 37.0) + sin(t * 23.0 + 1.7) * 0.6) * amount
 	_camera.v_offset = (sin(t * 29.0 + 0.6) + sin(t * 41.0) * 0.5) * amount
 

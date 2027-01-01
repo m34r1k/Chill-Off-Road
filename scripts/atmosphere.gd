@@ -5,6 +5,7 @@ extends Node
 ## Changes blend in over a few seconds so nothing ever snaps.
 
 enum Weather { CLEAR, MISTY, RAIN }
+const WEATHER_NAMES := ["Clear", "Misty", "Rain"]
 
 const SETTINGS_PATH := "user://atmosphere.cfg"
 

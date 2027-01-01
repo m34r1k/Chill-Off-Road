@@ -4,7 +4,7 @@
 [ext_resource type="Script" path="res://scripts/world.gd" id="2_world"]
 [ext_resource type="PackedScene" path="res://scenes/car.tscn" id="3_car"]
 [ext_resource type="Script" path="res://scripts/orbit_camera.gd" id="4_camera"]
-[ext_resource type="Script" path="res://scripts/debug_hud.gd" id="5_hud"]
+[ext_resource type="Script" path="res://scripts/hud.gd" id="5_hud"]
 [ext_resource type="Shader" path="res://shaders/sky.gdshader" id="6_sky"]
 [ext_resource type="Script" path="res://scripts/atmosphere.gd" id="7_atmosphere"]
 [ext_resource type="Script" path="res://scripts/settings_menu.gd" id="8_menu"]
@@ -95,10 +95,12 @@ script = ExtResource("5_hud")
 car_path = NodePath("../Car")
 world_path = NodePath("../World")
 atmosphere_path = NodePath("../Atmosphere")
+map_path = NodePath("../Map")
 
 [node name="Menu" type="CanvasLayer" parent="."]
 script = ExtResource("8_menu")
 atmosphere_path = NodePath("../Atmosphere")
+hud_path = NodePath("../HUD")
 
 [node name="Map" type="CanvasLayer" parent="."]
 script = ExtResource("9_map")

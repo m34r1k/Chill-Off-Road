@@ -16,12 +16,6 @@ signal travel_requested(target: Vector3, yaw: float)
 @export var world_path: NodePath
 @export var car_path: NodePath
 
-const MINIMAP_SIZE := 210.0            ## Diameter on screen (px).
-const MINIMAP_MARGIN := 28.0
-const MINIMAP_ZOOM := 1.4              ## Metres per pixel: about 150 m to the rim.
-const SPEEDO_WIDTH := 150.0
-const SPEEDO_HEIGHT := 54.0
-const SPEEDO_GAP := 10.0
 const SNAP_TO_ROAD_PIXELS := 28.0      ## A picked spot this close to a road (on screen) moves onto it.
 const PIN_HIT_RADIUS := 24.0           ## Clicking this close to the pin confirms it.
 
@@ -45,11 +39,6 @@ var _car: Car
 var _canvas: Control
 var _hint: Label
 var _open := false
-var _minimap: Control
-var _minimap_map: Control
-var _minimap_frame: Control
-var _speedo: Control
-var _speedo_font: SystemFont
 
 var _center := Vector2.ZERO      # World x/z at the middle of the screen.
 var _zoom := 2.0                 # Metres per screen pixel.
@@ -76,12 +65,16 @@ func _ready() -> void:
 	_car = get_node(car_path)
 	_build()
 	_canvas.visible = false
-	_build_minimap()
 
 
 func _exit_tree() -> void:
 	for id in _tasks.values() + _road_tasks.values():
 		WorkerThreadPool.wait_for_task_completion(id)
+
+
+## A painted map tile, or null if it isn't ready (the minimap shares these).
+func tile_texture(tile: Vector3i) -> ImageTexture:
+	return _textures.get(tile)
 
 
 func is_open() -> bool:
@@ -91,7 +84,6 @@ func is_open() -> bool:
 func toggle() -> void:
 	_open = not _open
 	_canvas.visible = _open
-	_minimap.visible = not _open
 	get_tree().paused = _open
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if _open else Input.MOUSE_MODE_CAPTURED
 	_dragging = false
@@ -259,9 +251,6 @@ func _process(delta: float) -> void:
 		_request_roads()
 		_canvas.queue_redraw()
 	else:
-		_minimap_map.queue_redraw()
-		_minimap_frame.queue_redraw()
-		_speedo.queue_redraw()
 		if _tasks.is_empty() and _car.is_inside_tree():
 			_prefetch()
 
@@ -304,12 +293,12 @@ func _level_for_zoom() -> int:
 	return clampi(floori(log(_zoom / BASE_METERS_PER_PIXEL) / log(2.0) + 0.3), 0, MAX_LEVEL)
 
 
-static func _tile_meters(level: int) -> float:
+static func tile_meters(level: int) -> float:
 	return TILE_PIXELS * BASE_METERS_PER_PIXEL * pow(2.0, level)
 
 
-func _tiles_in(rect: Rect2, level: int) -> Array[Vector3i]:
-	var size := _tile_meters(level)
+func tiles_in(rect: Rect2, level: int) -> Array[Vector3i]:
+	var size := tile_meters(level)
 	var tiles: Array[Vector3i] = []
 	for tz in range(floori(rect.position.y / size), floori(rect.end.y / size) + 1):
 		for tx in range(floori(rect.position.x / size), floori(rect.end.x / size) + 1):
@@ -323,7 +312,7 @@ func _view_rect() -> Rect2:
 
 
 func _visible_tiles(level: int) -> Array[Vector3i]:
-	var tiles := _tiles_in(_view_rect(), level)
+	var tiles := tiles_in(_view_rect(), level)
 	tiles.sort_custom(_nearer_to_center)
 	return tiles
 
@@ -333,7 +322,7 @@ func _nearer_to_center(a: Vector3i, b: Vector3i) -> bool:
 
 
 func _tile_center(tile: Vector3i) -> Vector2:
-	var size := _tile_meters(tile.z)
+	var size := tile_meters(tile.z)
 	return (Vector2(tile.x, tile.y) + Vector2(0.5, 0.5)) * size
 
 
@@ -371,13 +360,13 @@ func _request_roads() -> void:
 
 func _prefetch() -> void:
 	var car := _car_world()
-	var size := _tile_meters(0)
+	var size := tile_meters(0)
 	var here := Vector2i(floori(car.x / size), floori(car.y / size))
 	var wanted: Array[Vector3i] = []
 	for dz in range(-PREFETCH_RADIUS, PREFETCH_RADIUS + 1):
 		for dx in range(-PREFETCH_RADIUS, PREFETCH_RADIUS + 1):
 			wanted.append(Vector3i(here.x + dx, here.y + dz, 0))
-	var level1 := _tile_meters(1)
+	var level1 := tile_meters(1)
 	for dz in range(-2, 3):
 		for dx in range(-2, 3):
 			wanted.append(Vector3i(floori(car.x / level1) + dx, floori(car.y / level1) + dz, 1))
@@ -426,7 +415,7 @@ func _forget_far_tiles() -> void:
 ## Worker thread: paints one tile of the map.
 func _paint_tile(tile: Vector3i) -> void:
 	var gen := _world.gen
-	var size := _tile_meters(tile.z)
+	var size := tile_meters(tile.z)
 	var step := size / TILE_PIXELS
 	var origin := Vector2(tile.x, tile.y) * size
 
@@ -484,8 +473,8 @@ func _draw_map() -> void:
 	# Coarser tiles first as a fallback, finer ones on top.
 	var level := _level_for_zoom()
 	for l in range(MAX_LEVEL, level - 1, -1):
-		var size := _tile_meters(l)
-		for tile in _tiles_in(view, l):
+		var size := tile_meters(l)
+		for tile in tiles_in(view, l):
 			var texture: ImageTexture = _textures.get(tile)
 			if texture == null:
 				continue
@@ -571,7 +560,7 @@ func _draw_pin() -> void:
 	_canvas.draw_circle(head, 4.0, Color(0.2, 0.12, 0.06))
 
 	var distance := _car_world().distance_to(Vector2(_pin.x, _pin.z))
-	var how_far := "%d m" % roundi(distance) if distance < 1000.0 else "%.1f km" % (distance / 1000.0)
+	var how_far := Settings.distance_text(distance)
 	var lines := ["Fast travel here?   %s" % how_far, "Click the pin  ·  Enter / A to go      Esc / B to cancel"]
 	var sizes := [20, 15]
 	var top := head + Vector2(22.0, -14.0)
@@ -592,11 +581,23 @@ func _draw_pin() -> void:
 
 func _draw_scale_bar() -> void:
 	# Pick a round distance that is about 120-260 px long.
-	var meters := 10.0
-	for candidate in [10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0]:
-		meters = candidate
-		if candidate / _zoom >= 120.0:
+	var meters := 0.0
+	var text := ""
+	var unit := Settings.METERS_PER_FOOT if Settings.imperial() else 1.0
+	var big := Settings.METERS_PER_MILE if Settings.imperial() else 1000.0
+	for n in [10, 20, 50, 100, 200, 500, 1000]:
+		if n * unit >= big * 0.9:
+			break # from here on it's whole kilometres
+		meters = n * unit
+		text = "%d %s" % [n, "ft" if Settings.imperial() else "m"]
+		if meters / _zoom >= 120.0:
 			break
+	if meters / _zoom < 120.0:
+		for n in [0.5, 1, 2, 5]:
+			meters = n * big
+			text = "%s %s" % [str(n), "mi" if Settings.imperial() else "km"]
+			if meters / _zoom >= 120.0:
+				break
 	var length := meters / _zoom
 	var font := ThemeDB.fallback_font
 	var base := Vector2(_canvas.size.x - 40.0 - length, _canvas.size.y - 44.0)
@@ -604,7 +605,6 @@ func _draw_scale_bar() -> void:
 	_canvas.draw_line(base, base + Vector2(length, 0), INK, 3.0)
 	for x in [0.0, length]:
 		_canvas.draw_line(base + Vector2(x, -6), base + Vector2(x, 0), INK, 2.0)
-	var text := "%d m" % meters if meters < 1000.0 else "%d km" % (meters / 1000.0)
 	_canvas.draw_string(font, base + Vector2(0, -12), text, HORIZONTAL_ALIGNMENT_CENTER, length, 18, INK)
 
 
@@ -614,134 +614,6 @@ func _draw_north() -> void:
 	_canvas.draw_circle(at, 24.0, Color(BACKGROUND, 0.65))
 	_canvas.draw_colored_polygon(PackedVector2Array([at + Vector2(0, -17), at + Vector2(7, 3), at + Vector2(-7, 3)]), ACCENT)
 	_canvas.draw_string(font, at + Vector2(-20, 19), "N", HORIZONTAL_ALIGNMENT_CENTER, 40, 15, INK)
-
-
-# --- Minimap ---------------------------------------------------------------------
-# A round map in the corner while driving. It turns with the car, so the way
-# you're heading is always up, and uses the same painted tiles as the big map.
-
-func _build_minimap() -> void:
-	_minimap = Control.new()
-	_minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(_minimap)
-	_minimap.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
-	# The minimap circle, with the speedometer underneath it.
-	_minimap.offset_left = -MINIMAP_SIZE - MINIMAP_MARGIN
-	_minimap.offset_top = -MINIMAP_SIZE - SPEEDO_GAP - SPEEDO_HEIGHT - MINIMAP_MARGIN
-	_minimap.offset_right = -MINIMAP_MARGIN
-	_minimap.offset_bottom = -MINIMAP_MARGIN
-
-	# The circle drawn here is only used as a mask for the map inside it.
-	var mask := Control.new()
-	mask.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	mask.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
-	mask.position = Vector2.ZERO
-	mask.size = Vector2.ONE * MINIMAP_SIZE
-	mask.draw.connect(func() -> void: mask.draw_circle(mask.size * 0.5, MINIMAP_SIZE * 0.5, Color.WHITE, true, -1.0, true))
-	_minimap.add_child(mask)
-
-	_speedo = Control.new()
-	_speedo.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_speedo.position = Vector2((MINIMAP_SIZE - SPEEDO_WIDTH) * 0.5, MINIMAP_SIZE + SPEEDO_GAP)
-	_speedo.size = Vector2(SPEEDO_WIDTH, SPEEDO_HEIGHT)
-	_speedo.draw.connect(_draw_speedo)
-	_minimap.add_child(_speedo)
-	_speedo_font = SystemFont.new()
-	_speedo_font.font_names = PackedStringArray(["Consolas", "Cascadia Mono", "Courier New", "monospace"])
-	_speedo_font.font_weight = 700
-
-	_minimap_map = Control.new()
-	_minimap_map.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_minimap_map.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-	_minimap_map.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_minimap_map.draw.connect(_draw_minimap)
-	mask.add_child(_minimap_map)
-
-	_minimap_frame = Control.new()
-	_minimap_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_minimap_frame.position = Vector2.ZERO
-	_minimap_frame.size = Vector2.ONE * MINIMAP_SIZE
-	_minimap_frame.draw.connect(_draw_minimap_frame)
-	_minimap.add_child(_minimap_frame)
-
-
-## Digital speedometer: three LCD-style digits in km/h. Unused leading
-## digits stay faintly lit, like a real dashboard display.
-func _draw_speedo() -> void:
-	var c := _speedo
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(BACKGROUND, 0.88)
-	style.set_corner_radius_all(10)
-	style.border_color = Color(INK, 0.25)
-	style.set_border_width_all(1)
-	c.draw_style_box(style, Rect2(Vector2.ZERO, c.size))
-
-	var kmh := clampi(roundi(Vector3(_car.linear_velocity.x, 0.0, _car.linear_velocity.z).length() * 3.6), 0, 999)
-	var digits := "%03d" % kmh
-	var lit := str(kmh).length()
-	var size := 40
-	var digit_width := _speedo_font.get_string_size("8", HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
-	var x := 16.0
-	var baseline := c.size.y * 0.5 + size * 0.36
-	for i in 3:
-		var on := i >= 3 - lit
-		_speedo_font.draw_string(c.get_canvas_item(), Vector2(x, baseline), digits[i], HORIZONTAL_ALIGNMENT_LEFT, -1, size,
-				ACCENT if on else Color(ACCENT, 0.13))
-		x += digit_width + 2.0
-	_speedo_font.draw_string(c.get_canvas_item(), Vector2(x + 8.0, baseline - 2.0), "km/h", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(INK, 0.7))
-
-
-## Angle of the car's heading, clockwise from north.
-func _heading() -> float:
-	var forward := -_car.get_global_transform_interpolated().basis.z
-	return atan2(forward.x, -forward.z)
-
-
-func _draw_minimap() -> void:
-	var c := _minimap_map
-	var middle := c.size * 0.5
-	var car := _car_world()
-	var reach := MINIMAP_SIZE * 0.75 * MINIMAP_ZOOM
-	var around := Rect2(car - Vector2.ONE * reach, Vector2.ONE * reach * 2.0)
-	c.draw_rect(Rect2(Vector2.ZERO, c.size), BACKGROUND)
-	# Turn the map so the car's heading points up.
-	c.draw_set_transform(middle, -_heading(), Vector2.ONE)
-	for level in [1, 0]:
-		var size := _tile_meters(level)
-		for tile in _tiles_in(around, level):
-			var texture: ImageTexture = _textures.get(tile)
-			if texture:
-				var top_left := (Vector2(tile.x, tile.y) * size - car) / MINIMAP_ZOOM
-				c.draw_texture_rect(texture, Rect2(top_left, Vector2.ONE * size / MINIMAP_ZOOM).grow(0.5), false)
-	for points in _world.roads.known_roads_in(around):
-		var line := PackedVector2Array()
-		for i in range(0, points.size(), 2):
-			line.append((Vector2(points[i].x, points[i].z) - car) / MINIMAP_ZOOM)
-		var last := points[points.size() - 1]
-		line.append((Vector2(last.x, last.z) - car) / MINIMAP_ZOOM)
-		c.draw_polyline(line, ROAD_EDGE, 5.0, true)
-		c.draw_polyline(line, ROAD_FILL, 2.4, true)
-	c.draw_set_transform(Vector2.ZERO)
-
-
-func _draw_minimap_frame() -> void:
-	var c := _minimap_frame
-	var middle := c.size * 0.5
-	var radius := MINIMAP_SIZE * 0.5
-	c.draw_arc(middle, radius - 1.5, 0.0, TAU, 64, Color(BACKGROUND, 0.9), 4.0, true)
-	c.draw_arc(middle, radius - 4.0, 0.0, TAU, 64, Color(INK, 0.35), 1.5, true)
-	# You, always pointing up.
-	var shape := PackedVector2Array([middle + Vector2(0, -10), middle + Vector2(7, 7), middle + Vector2(0, 3), middle + Vector2(-7, 7)])
-	var shadow := PackedVector2Array()
-	for p in shape:
-		shadow.append(p + Vector2(1, 1.5))
-	c.draw_colored_polygon(shadow, SHADOW)
-	c.draw_colored_polygon(shape, ACCENT)
-	# North marker riding round the rim.
-	var heading := _heading()
-	var north := middle + Vector2(-sin(heading), -cos(heading)) * (radius - 4.0)
-	c.draw_circle(north, 11.0, Color(BACKGROUND, 0.92), true, -1.0, true)
-	c.draw_string(ThemeDB.fallback_font, north + Vector2(-10, 5.5), "N", HORIZONTAL_ALIGNMENT_CENTER, 20, 15, ACCENT)
 
 
 func _build() -> void:

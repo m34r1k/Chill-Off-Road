@@ -1,40 +1,83 @@
+class_name SettingsMenu
 extends CanvasLayer
-## Calm side menu for choosing time of day, cloud density and weather.
-## Opens with Esc / Start and works with mouse, keyboard or controller.
-## The world pauses behind it, but the sky keeps updating so you can preview.
+## The Esc / Start menu: a side panel with a tab for the sky, general settings,
+## what's on screen, the controls, and debug numbers. Works with mouse, keyboard
+## or controller (Q / E or LB / RB switch tabs). The world pauses behind it, but
+## the sky and the on-screen pieces keep updating so every change shows at once.
 
 @export var atmosphere_path: NodePath
+@export var hud_path: NodePath
 
-const WEATHER_NAMES := ["Clear", "Misty", "Rain"]
+const TABS := ["Sky", "General", "Interface", "Controls", "Debug"]
+const PANEL_WIDTH := 600.0
+const CONTROL_WIDTH := 290.0
+const ACCENT := MapView.ACCENT
+const TEXT := Color(0.95, 0.94, 0.9)
+
+const BINDINGS := [
+	["Drive, brake and reverse", "W / S", "RT / LT"],
+	["Steer", "A / D", "Left stick"],
+	["Handbrake", "Space", "A"],
+	["Reset car", "R", "Y"],
+	["Look around", "Mouse", "Right stick"],
+	["Zoom", "Mouse wheel", "D-pad"],
+	["Map and fast travel", "M", "Back"],
+	["Menu", "Esc", "Start"],
+	["Switch tab", "Q / E", "LB / RB"],
+]
 
 var _atmosphere: Atmosphere
+var _hud: Hud
 var _panel: PanelContainer
+var _scroll: ScrollContainer
+var _tab_buttons: Array[Button] = []
+var _pages: Array[VBoxContainer] = []
+var _tab := 0
 var _time_label: Label
 var _time_slider: HSlider
-var _flow_toggle: CheckButton
-var _cloud_label: Label
-var _cloud_slider: HSlider
-var _weather_buttons: Array[Button] = []
+var _debug_grid: GridContainer
+var _quit: Button
+var _refresh: Array[Callable] = []   # Each puts one control in step with its setting.
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	layer = 10
 	_atmosphere = get_node(atmosphere_path)
+	_hud = get_node(hud_path)
+	_hud.arranging_finished.connect(_on_arranged)
 	_build()
 	_panel.visible = false
+
+
+func is_open() -> bool:
+	return _panel.visible or _hud.arranging
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("menu") or (_panel.visible and event.is_action_pressed("ui_cancel")):
 		get_viewport().set_input_as_handled()
 		toggle()
+	elif _panel.visible and event.is_action_pressed("tab_next"):
+		get_viewport().set_input_as_handled()
+		_show_tab(posmod(_tab + 1, TABS.size()))
+	elif _panel.visible and event.is_action_pressed("tab_previous"):
+		get_viewport().set_input_as_handled()
+		_show_tab(posmod(_tab - 1, TABS.size()))
 
 
-func _process(_delta: float) -> void:
-	if _panel.visible and _atmosphere.flow:
+func _process(delta: float) -> void:
+	if not _panel.visible:
+		return
+	# The right stick scrolls long tabs.
+	var scroll := Input.get_axis("cam_up", "cam_down")
+	if scroll != 0.0:
+		_scroll.scroll_vertical += roundi(scroll * 900.0 * delta)
+	if _atmosphere.flow:
 		_time_slider.set_value_no_signal(_atmosphere.time_of_day)
-		_update_labels()
+	_time_label.text = Settings.clock_text(_atmosphere.time_of_day)
+	if TABS[_tab] == "Debug":
+		_update_debug()
 
 
 func toggle() -> void:
@@ -43,58 +86,159 @@ func toggle() -> void:
 	get_tree().paused = opening
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if opening else Input.MOUSE_MODE_CAPTURED
 	if opening:
-		_sync_from_atmosphere()
-		_time_slider.grab_focus()
+		_sync()
+		_show_tab(_tab)
 	else:
-		_atmosphere.save_settings()
+		_save()
 
 
-func _sync_from_atmosphere() -> void:
-	_time_slider.set_value_no_signal(_atmosphere.time_of_day)
-	_flow_toggle.set_pressed_no_signal(_atmosphere.flow)
-	_cloud_slider.set_value_no_signal(_atmosphere.cloud_coverage)
-	_weather_buttons[_atmosphere.weather].set_pressed_no_signal(true)
-	_update_labels()
+func _save() -> void:
+	_atmosphere.save_settings()
+	Settings.save()
 
 
-func _update_labels() -> void:
-	var hour := int(_atmosphere.time_of_day)
-	var minute := int(fmod(_atmosphere.time_of_day, 1.0) * 60.0)
-	_time_label.text = "Time   %02d:%02d" % [hour, minute]
-	_cloud_label.text = "Clouds   %d%%" % roundi(_atmosphere.cloud_coverage * 100.0)
+func _sync() -> void:
+	for refresh in _refresh:
+		refresh.call()
+	_quit.text = "Quit game"
 
 
-func _set_time(hour: float) -> void:
-	_atmosphere.time_of_day = hour
-	_time_slider.set_value_no_signal(hour)
-	_update_labels()
+func _show_tab(index: int) -> void:
+	_tab = index
+	for i in _pages.size():
+		_pages[i].visible = i == index
+		_tab_buttons[i].set_pressed_no_signal(i == index)
+	_scroll.scroll_vertical = 0
+	if TABS[index] == "Debug":
+		_update_debug()
+	var first := _first_control(_pages[index])
+	if first:
+		first.grab_focus()
 
 
-func _set_clouds(amount: float) -> void:
-	_atmosphere.cloud_coverage = amount
-	_update_labels()
+func _first_control(node: Node) -> Control:
+	for child in node.get_children():
+		if child is Control and child.focus_mode == Control.FOCUS_ALL:
+			return child
+		var inside := _first_control(child)
+		if inside:
+			return inside
+	return null
 
+
+## Hides the panel so the on-screen pieces can be dragged around.
+func _arrange() -> void:
+	_panel.visible = false
+	_hud.start_arranging()
+
+
+func _on_arranged() -> void:
+	_panel.visible = true
+	_sync()
+	_show_tab(TABS.find("Interface"))
+	Settings.save()
+
+
+func _quit_pressed() -> void:
+	if _quit.text != "Quit game":
+		_save()
+		get_tree().quit()
+	_quit.text = "Really quit?"
+
+
+func _update_debug() -> void:
+	var rows := _hud.debug_rows()
+	while _debug_grid.get_child_count() < rows.size() * 2:
+		var is_label := _debug_grid.get_child_count() % 2 == 0
+		var cell := Label.new()
+		cell.add_theme_font_size_override("font_size", 15)
+		cell.add_theme_color_override("font_color", Color(TEXT, 0.55) if is_label else TEXT)
+		if is_label:
+			cell.custom_minimum_size.x = 84.0
+			cell.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+		else:
+			cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			cell.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_debug_grid.add_child(cell)
+	for i in rows.size():
+		for column in 2:
+			(_debug_grid.get_child(i * 2 + column) as Label).text = rows[i][column]
+
+
+# --- Tabs ------------------------------------------------------------------------
 
 func _build() -> void:
 	_panel = PanelContainer.new()
 	_panel.theme = _make_theme()
-	_panel.custom_minimum_size = Vector2(420.0, 0.0)
 	add_child(_panel)
+	_panel.set_anchors_preset(Control.PRESET_LEFT_WIDE)
+	_panel.offset_left = 28.0
+	_panel.offset_top = 28.0
+	_panel.offset_bottom = -28.0
+	_panel.offset_right = 28.0 + PANEL_WIDTH
 
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 12)
+	box.add_theme_constant_override("separation", 16)
 	_panel.add_child(box)
 
-	var title := Label.new()
-	title.text = "Time & Weather"
-	title.add_theme_font_size_override("font_size", 28)
-	box.add_child(title)
+	var tab_row := HBoxContainer.new()
+	tab_row.add_theme_constant_override("separation", 6)
+	box.add_child(tab_row)
+	_scroll = ScrollContainer.new()
+	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroll.follow_focus = true
+	box.add_child(_scroll)
+	# Room on the right so the scroll bar never covers a control.
+	var inset := MarginContainer.new()
+	inset.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inset.add_theme_constant_override("margin_right", 18)
+	inset.add_theme_constant_override("margin_left", 10)
+	inset.add_theme_constant_override("margin_top", 3)
+	_scroll.add_child(inset)
 
-	_time_label = Label.new()
-	box.add_child(_time_label)
-	_time_slider = _make_slider(0.0, 24.0, 0.05)
-	_time_slider.value_changed.connect(_set_time)
-	box.add_child(_time_slider)
+	var group := ButtonGroup.new()
+	for i in TABS.size():
+		var button := Button.new()
+		button.text = TABS[i]
+		button.toggle_mode = true
+		button.button_group = group
+		button.theme_type_variation = "TabButton"
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.pressed.connect(_show_tab.bind(i))
+		tab_row.add_child(button)
+		_tab_buttons.append(button)
+		var page := VBoxContainer.new()
+		page.add_theme_constant_override("separation", 10)
+		inset.add_child(page)
+		_pages.append(page)
+	_build_sky(_pages[0])
+	_build_general(_pages[1])
+	_build_interface(_pages[2])
+	_build_controls(_pages[3])
+	_build_debug(_pages[4])
+
+	var footer := HBoxContainer.new()
+	footer.add_theme_constant_override("separation", 8)
+	box.add_child(footer)
+	var close := Button.new()
+	close.text = "Back to driving"
+	close.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	close.pressed.connect(toggle)
+	footer.add_child(close)
+	_quit = Button.new()
+	_quit.text = "Quit game"
+	_quit.custom_minimum_size.x = 150.0
+	_quit.pressed.connect(_quit_pressed)
+	_quit.focus_exited.connect(func() -> void: _quit.text = "Quit game")
+	footer.add_child(_quit)
+
+
+func _build_sky(page: VBoxContainer) -> void:
+	_section(page, "Time of day")
+	_time_slider = _add_slider(page, "Time", 0.0, 24.0, 0.05, Settings.clock_text, func() -> float: return _atmosphere.time_of_day,
+			func(hour: float) -> void: _atmosphere.time_of_day = hour)
+	_time_label = _time_slider.get_parent().get_child(1)
 
 	var presets := GridContainer.new()
 	presets.columns = 3
@@ -104,48 +248,243 @@ func _build() -> void:
 		var button := Button.new()
 		button.text = preset_name
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		button.pressed.connect(_set_time.bind(Atmosphere.PRESETS[preset_name]))
+		button.pressed.connect(func() -> void: _time_slider.value = Atmosphere.PRESETS[preset_name])
 		presets.add_child(button)
-	box.add_child(presets)
+	page.add_child(presets)
+	_add_toggle(page, "Let time flow", func() -> bool: return _atmosphere.flow, func(on: bool) -> void: _atmosphere.flow = on)
 
-	_flow_toggle = CheckButton.new()
-	_flow_toggle.text = "Let time flow"
-	_flow_toggle.toggled.connect(func(on: bool) -> void: _atmosphere.flow = on)
-	box.add_child(_flow_toggle)
+	_section(page, "Weather")
+	_add_choices(page, "Kind", Atmosphere.WEATHER_NAMES, func() -> int: return _atmosphere.weather,
+			func(i: int) -> void: _atmosphere.weather = i as Atmosphere.Weather)
+	_add_slider(page, "Clouds", 0.0, 1.0, 0.05, _percent, func() -> float: return _atmosphere.cloud_coverage,
+			func(amount: float) -> void: _atmosphere.cloud_coverage = amount)
 
-	box.add_child(HSeparator.new())
 
-	_cloud_label = Label.new()
-	box.add_child(_cloud_label)
-	_cloud_slider = _make_slider(0.0, 1.0, 0.05)
-	_cloud_slider.value_changed.connect(_set_clouds)
-	box.add_child(_cloud_slider)
+func _build_general(page: VBoxContainer) -> void:
+	_section(page, "Units")
+	_choices(page, "Speed", "speed_unit", Settings.SPEED_UNITS)
+	_choices(page, "Distance", "distance_unit", Settings.DISTANCE_UNITS)
+	_choices(page, "Clock", "clock", Settings.CLOCKS)
+	_section(page, "View")
+	_slider(page, "Field of view", "fov", 50.0, 90.0, 1.0, func(v: float) -> String: return "%d°" % v)
+	_slider(page, "Crash shake", "camera_shake", 0.0, 1.5, 0.1, _percent)
+	_section(page, "Display")
+	_toggle(page, "Full screen", "fullscreen")
+	_toggle(page, "VSync (no screen tearing)", "vsync")
+	var limits := Settings.FRAME_LIMITS.map(func(fps: int) -> String: return "Off" if fps == 0 else str(fps))
+	_choices(page, "Frame limit", "frame_limit", limits)
+	_reset_button(page, "general")
 
-	var weather_label := Label.new()
-	weather_label.text = "Weather"
-	box.add_child(weather_label)
-	var weather_row := HBoxContainer.new()
-	weather_row.add_theme_constant_override("separation", 8)
+
+func _build_interface(page: VBoxContainer) -> void:
+	var arrange := Button.new()
+	arrange.text = "Arrange on screen"
+	arrange.theme_type_variation = "AccentButton"
+	arrange.pressed.connect(_arrange)
+	page.add_child(arrange)
+
+	_section(page, "Minimap")
+	_piece(page, "minimap")
+	_choices(page, "Zoom", "minimap_zoom", ["Close", "Normal", "Far"])
+	_toggle(page, "Turns with the car", "minimap_turns")
+	_section(page, "Speedometer")
+	_piece(page, "speedo")
+	_section(page, "Info card")
+	_piece(page, "info")
+	var lines := GridContainer.new()
+	lines.columns = 2
+	lines.add_theme_constant_override("h_separation", 36)
+	lines.add_theme_constant_override("v_separation", 8)
+	page.add_child(lines)
+	for line in [["Time", "info_time"], ["Heading", "info_heading"], ["Height", "info_height"],
+			["Biome", "info_biome"], ["Ground", "info_ground"], ["Distance driven", "info_driven"]]:
+		_toggle(lines, line[0], line[1])
+	_section(page, "Look")
+	_choices(page, "Colour", "accent", Settings.ACCENT_NAMES, true)
+	_slider(page, "Opacity", "hud_opacity", 0.3, 1.0, 0.05, _percent)
+	_stepper(page, "Text and menu size", "ui_scale", Settings.UI_SCALES.map(_percent))
+	_toggle(page, "Show controls when starting", "controls_hint")
+	_reset_button(page, "interface")
+
+
+func _build_controls(page: VBoxContainer) -> void:
+	_section(page, "Looking around")
+	_slider(page, "Mouse speed", "mouse_speed", 0.25, 3.0, 0.05, _percent)
+	_slider(page, "Stick speed", "stick_speed", 0.25, 3.0, 0.05, _percent)
+	_toggle(page, "Swap up and down", "invert_look")
+	_toggle(page, "Camera drifts back behind the car", "recenter")
+	_section(page, "Keys and buttons")
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 20)
+	grid.add_theme_constant_override("v_separation", 9)
+	page.add_child(grid)
+	for binding in [["", "Keyboard", "Controller"]] + BINDINGS:
+		for column in 3:
+			var cell := Label.new()
+			cell.text = binding[column]
+			cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			if column > 0:
+				cell.add_theme_color_override("font_color", Color(TEXT, 0.55) if binding[0] == "" else ACCENT)
+			grid.add_child(cell)
+	_reset_button(page, "controls")
+
+
+func _build_debug(page: VBoxContainer) -> void:
+	_toggle(page, "Also show while driving", "debug_overlay")
+	_debug_grid = GridContainer.new()
+	_debug_grid.columns = 2
+	_debug_grid.add_theme_constant_override("h_separation", 12)
+	_debug_grid.add_theme_constant_override("v_separation", 3)
+	page.add_child(_debug_grid)
+
+
+## Show, size and place: the same for every on-screen piece.
+func _piece(page: Control, piece: String) -> void:
+	_toggle(page, "Show", piece + "_on")
+	_slider(page, "Size", piece + "_size", Hud.MIN_SIZE, Hud.MAX_SIZE, 0.05, _percent)
+	# "Free" comes from dragging a piece with Arrange on screen.
+	_stepper(page, "Place", piece + "_place", Hud.PLACES, Hud.FREE)
+
+
+# --- Rows -------------------------------------------------------------------------
+
+func _percent(value: float) -> String:
+	return "%d%%" % roundi(value * 100.0)
+
+
+func _section(page: Control, text: String) -> void:
+	var label := Label.new()
+	label.text = text
+	label.theme_type_variation = "SectionLabel"
+	page.add_child(label)
+
+
+func _row(page: Control, text: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	page.add_child(row)
+	var label := Label.new()
+	label.text = text
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(label)
+	return row
+
+
+func _toggle(page: Control, text: String, key: String) -> void:
+	_add_toggle(page, text, Settings.read.bind(key), func(on: bool) -> void: Settings.put(key, on))
+
+
+func _add_toggle(page: Control, text: String, getter: Callable, setter: Callable) -> void:
+	var button := CheckButton.new()
+	button.text = text
+	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.toggled.connect(setter)
+	page.add_child(button)
+	_refresh.append(func() -> void: button.set_pressed_no_signal(getter.call()))
+
+
+func _slider(page: Control, text: String, key: String, low: float, high: float, step: float, format: Callable) -> void:
+	_add_slider(page, text, low, high, step, format, Settings.read.bind(key), func(v: float) -> void: Settings.put(key, v))
+
+
+func _add_slider(page: Control, text: String, low: float, high: float, step: float, format: Callable, getter: Callable, setter: Callable) -> HSlider:
+	var row := _row(page, text)
+	var value := Label.new()
+	value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	value.custom_minimum_size.x = 76.0
+	value.add_theme_color_override("font_color", ACCENT)
+	row.add_child(value)
+	var slider := _make_slider(low, high, step)
+	slider.custom_minimum_size.x = CONTROL_WIDTH - 20.0
+	slider.size_flags_horizontal = Control.SIZE_FILL
+	slider.value_changed.connect(func(v: float) -> void:
+		value.text = format.call(v)
+		setter.call(v))
+	row.add_child(slider)
+	_refresh.append(func() -> void:
+		slider.set_value_no_signal(getter.call())
+		value.text = format.call(slider.value))
+	return slider
+
+
+func _choices(page: Control, text: String, key: String, names: Array, swatches := false) -> void:
+	var buttons := _add_choices(page, text, names, Settings.read.bind(key), func(i: int) -> void: Settings.put(key, i))
+	if swatches:
+		for i in buttons.size():
+			buttons[i].tooltip_text = names[i]
+			buttons[i].text = ""
+			buttons[i].icon = _svg(22, 22, '<circle cx="11" cy="11" r="9" fill="#%s"/>' % Settings.ACCENTS[i].to_html(false))
+			buttons[i].icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+
+func _add_choices(page: Control, text: String, names: Array, getter: Callable, setter: Callable) -> Array[Button]:
+	var row := _row(page, text)
+	var options := HBoxContainer.new()
+	options.custom_minimum_size.x = CONTROL_WIDTH
+	options.add_theme_constant_override("separation", 6)
+	row.add_child(options)
 	var group := ButtonGroup.new()
-	for i in WEATHER_NAMES.size():
+	var buttons: Array[Button] = []
+	for i in names.size():
 		var button := Button.new()
-		button.text = WEATHER_NAMES[i]
+		button.text = names[i]
 		button.toggle_mode = true
 		button.button_group = group
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		button.pressed.connect(func() -> void: _atmosphere.weather = i)
-		weather_row.add_child(button)
-		_weather_buttons.append(button)
-	box.add_child(weather_row)
+		button.pressed.connect(func() -> void: setter.call(i))
+		options.add_child(button)
+		buttons.append(button)
+	_refresh.append(func() -> void:
+		var chosen := clampi(getter.call(), 0, buttons.size() - 1)
+		for i in buttons.size():
+			buttons[i].set_pressed_no_signal(i == chosen))
+	return buttons
 
-	box.add_child(HSeparator.new())
 
-	var close := Button.new()
-	close.text = "Back to driving"
-	close.pressed.connect(toggle)
-	box.add_child(close)
+## For longer lists: one button that steps through them. Left and right (or a
+## click on either half) go back and forward. Names from `steps` on can be
+## shown but not picked here.
+func _stepper(page: Control, text: String, key: String, names: Array, steps := names.size()) -> void:
+	var row := _row(page, text)
+	var button := Button.new()
+	button.custom_minimum_size.x = CONTROL_WIDTH
+	row.add_child(button)
+	var show := func() -> void: button.text = "‹     %s     ›" % names[clampi(Settings.read(key), 0, names.size() - 1)]
+	var last := [0]
+	var step := func(by: int) -> void:
+		# A tilted stick sends many events; take one step at a time.
+		if Time.get_ticks_msec() - last[0] < 160:
+			return
+		last[0] = Time.get_ticks_msec()
+		var now: int = Settings.read(key)
+		if now >= steps:
+			now = -1 if by > 0 else 0
+		Settings.put(key, posmod(now + by, steps))
+		show.call()
+	button.gui_input.connect(func(event: InputEvent) -> void:
+		if event.is_action_pressed("ui_left") or event.is_action_pressed("ui_right"):
+			step.call(1 if event.is_action_pressed("ui_right") else -1)
+			button.accept_event()
+		elif event.is_action_pressed("ui_accept"):
+			step.call(1)
+			button.accept_event()
+		elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			step.call(-1 if event.position.x < button.size.x * 0.5 else 1))
+	_refresh.append(show)
 
-	_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT, Control.PRESET_MODE_MINSIZE, 40)
+
+func _reset_button(page: Control, tab: String) -> void:
+	var button := Button.new()
+	button.text = "Reset this tab"
+	button.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	button.pressed.connect(func() -> void:
+		Settings.reset(tab)
+		_sync())
+	var space := Control.new()
+	space.custom_minimum_size.y = 4.0
+	page.add_child(space)
+	page.add_child(button)
 
 
 func _make_slider(min_value: float, max_value: float, step: float) -> HSlider:
@@ -153,40 +492,93 @@ func _make_slider(min_value: float, max_value: float, step: float) -> HSlider:
 	slider.min_value = min_value
 	slider.max_value = max_value
 	slider.step = step
-	slider.custom_minimum_size.y = 28.0
+	slider.scrollable = false # the wheel scrolls the page instead
+	slider.custom_minimum_size = Vector2(CONTROL_WIDTH, 28.0)
 	return slider
 
 
-func _make_theme() -> Theme:
-	var accent := Color(0.98, 0.78, 0.52)
-	var theme := Theme.new()
-	theme.default_font_size = 18
-	theme.set_color("font_color", "Label", Color(0.95, 0.94, 0.9))
+# --- Look -------------------------------------------------------------------------
 
-	theme.set_stylebox("panel", "PanelContainer", _box(Color(0.07, 0.09, 0.11, 0.78), 20, 28))
+func _make_theme() -> Theme:
+	var theme := Theme.new()
+	theme.default_font_size = 17
+	theme.set_color("font_color", "Label", TEXT)
+	theme.set_stylebox("panel", "PanelContainer", _box(Color(0.07, 0.09, 0.11, 0.84), 20, 24))
+
+	theme.set_type_variation("SectionLabel", "Label")
+	theme.set_color("font_color", "SectionLabel", ACCENT)
+	theme.set_font_size("font_size", "SectionLabel", 20)
+	var above := StyleBoxEmpty.new()
+	above.content_margin_top = 10.0
+	theme.set_stylebox("normal", "SectionLabel", above)
 
 	var focus := _box(Color(0, 0, 0, 0), 10, 0)
 	focus.draw_center = false
 	focus.set_border_width_all(2)
-	focus.border_color = accent
+	focus.border_color = ACCENT
+	theme.set_type_variation("TabButton", "Button")
+	theme.set_type_variation("AccentButton", "Button")
 	for type in ["Button", "CheckButton", "HSlider"]:
 		theme.set_stylebox("focus", type, focus)
-	for type in ["Button", "CheckButton"]:
-		theme.set_stylebox("normal", type, _box(Color(1, 1, 1, 0.08), 10, 10))
-		theme.set_stylebox("hover", type, _box(Color(1, 1, 1, 0.16), 10, 10))
-		theme.set_stylebox("pressed", type, _box(Color(accent, 0.35), 10, 10))
-		theme.set_stylebox("hover_pressed", type, _box(Color(accent, 0.45), 10, 10))
-		theme.set_color("font_color", type, Color(0.95, 0.94, 0.9))
-		theme.set_color("font_pressed_color", type, Color.WHITE)
-		theme.set_color("font_hover_color", type, Color.WHITE)
+	for type in ["Button", "CheckButton", "AccentButton"]:
+		var rest := Color(1, 1, 1, 0.08) if type != "AccentButton" else Color(ACCENT, 0.28)
+		theme.set_stylebox("normal", type, _box(rest, 10, 11))
+		theme.set_stylebox("hover", type, _box(Color(rest, rest.a + 0.08), 10, 11))
+		theme.set_stylebox("pressed", type, _box(Color(ACCENT, 0.35), 10, 11))
+		theme.set_stylebox("hover_pressed", type, _box(Color(ACCENT, 0.45), 10, 11))
+		theme.set_color("font_color", type, TEXT)
+		for state in ["font_pressed_color", "font_hover_color", "font_hover_pressed_color", "font_focus_color"]:
+			theme.set_color(state, type, Color.WHITE)
+	# A switch shows its own state, so its row stays plain.
+	var plain := StyleBoxEmpty.new()
+	plain.content_margin_top = 5.0
+	plain.content_margin_bottom = 5.0
+	for state in ["normal", "hover", "pressed", "hover_pressed"]:
+		theme.set_stylebox(state, "CheckButton", plain)
+	var wide_focus: StyleBoxFlat = focus.duplicate()
+	wide_focus.expand_margin_left = 8.0
+	wide_focus.expand_margin_right = 8.0
+	theme.set_stylebox("focus", "CheckButton", wide_focus)
+	theme.set_stylebox("focus", "HSlider", wide_focus)
+	for state in ["checked", "checked_disabled"]:
+		theme.set_icon(state, "CheckButton", _switch_icon(true))
+	for state in ["unchecked", "unchecked_disabled"]:
+		theme.set_icon(state, "CheckButton", _switch_icon(false))
+
+	# Tabs: plain text, with the open one underlined.
+	theme.set_stylebox("normal", "TabButton", _box(Color(0, 0, 0, 0), 10, 11))
+	theme.set_stylebox("hover", "TabButton", _box(Color(1, 1, 1, 0.08), 10, 11))
+	var open := _box(Color(ACCENT, 0.16), 4, 11)
+	open.border_width_bottom = 3
+	open.border_color = ACCENT
+	theme.set_stylebox("pressed", "TabButton", open)
+	theme.set_stylebox("hover_pressed", "TabButton", open)
+	theme.set_color("font_color", "TabButton", Color(TEXT, 0.7))
 
 	var track := _box(Color(1, 1, 1, 0.15), 4, 0)
 	track.content_margin_top = 3.0
 	track.content_margin_bottom = 3.0
 	theme.set_stylebox("slider", "HSlider", track)
-	theme.set_stylebox("grabber_area", "HSlider", _box(Color(accent, 0.8), 4, 0))
-	theme.set_stylebox("grabber_area_highlight", "HSlider", _box(accent, 4, 0))
+	theme.set_stylebox("grabber_area", "HSlider", _box(Color(ACCENT, 0.8), 4, 0))
+	theme.set_stylebox("grabber_area_highlight", "HSlider", _box(ACCENT, 4, 0))
+	var knob := _svg(18, 18, '<circle cx="9" cy="9" r="8" fill="#f2f0e6"/>')
+	theme.set_icon("grabber", "HSlider", knob)
+	theme.set_icon("grabber_highlight", "HSlider", knob)
+
+	theme.set_stylebox("scroll", "VScrollBar", _box(Color(1, 1, 1, 0.05), 4, 3))
+	for state in ["grabber", "grabber_highlight", "grabber_pressed"]:
+		theme.set_stylebox(state, "VScrollBar", _box(Color(1, 1, 1, 0.22 if state == "grabber" else 0.35), 4, 3))
 	return theme
+
+
+func _switch_icon(on: bool) -> Texture2D:
+	var body := "#" + (ACCENT if on else Color(0.34, 0.36, 0.38)).to_html(false)
+	return _svg(42, 24, '<rect x="1" y="2" width="40" height="20" rx="10" fill="%s"/><circle cx="%d" cy="12" r="7.5" fill="#f7f5ee"/>' % [body, 31 if on else 11])
+
+
+## Small drawn icon that stays sharp at any interface size.
+func _svg(width: int, height: int, shapes: String) -> Texture2D:
+	return DPITexture.create_from_string('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d">%s</svg>' % [width, height, shapes])
 
 
 func _box(color: Color, radius: int, margin: float) -> StyleBoxFlat:
@@ -194,7 +586,7 @@ func _box(color: Color, radius: int, margin: float) -> StyleBoxFlat:
 	box.bg_color = color
 	box.set_corner_radius_all(radius)
 	box.set_content_margin_all(margin)
-	if margin > 0.0 and margin < 20.0:
+	if margin > 5.0 and margin < 20.0:
 		box.content_margin_top = margin * 0.6
 		box.content_margin_bottom = margin * 0.6
 	return box

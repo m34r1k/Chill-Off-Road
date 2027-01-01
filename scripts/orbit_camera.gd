@@ -47,9 +47,16 @@ func _ready() -> void:
 	_target = get_node(target_path)
 	_arm.add_excluded_object(_target.get_rid())
 	_arm.spring_length = distance
-	_base_fov = _camera.fov
+	add_to_group("settings")
+	apply_settings()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	snap()
+
+
+## Called at the start and whenever the player changes a setting.
+func apply_settings() -> void:
+	_base_fov = Settings.read("fov")
+	_camera.fov = _base_fov + speed_fov_widen * smoothstep(0.15, 1.0, _speed_framing)
 
 
 ## Jumps straight behind the car with no smoothing (used on spawn).
@@ -61,8 +68,9 @@ func snap() -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		_yaw -= event.relative.x * mouse_sensitivity
-		_pitch -= event.relative.y * mouse_sensitivity
+		var speed: float = mouse_sensitivity * Settings.read("mouse_speed")
+		_yaw -= event.relative.x * speed
+		_pitch -= event.relative.y * speed * _look_direction()
 		_idle_time = 0.0
 	elif event is InputEventMouseButton and event.pressed:
 		match event.button_index:
@@ -77,8 +85,9 @@ func _unhandled_input(event: InputEvent) -> void:
 func _process(delta: float) -> void:
 	var look := Input.get_vector("cam_left", "cam_right", "cam_up", "cam_down")
 	if look != Vector2.ZERO:
-		_yaw -= look.x * stick_speed * delta
-		_pitch -= look.y * stick_speed * 0.7 * delta
+		var turn: float = stick_speed * Settings.read("stick_speed") * delta
+		_yaw -= look.x * turn
+		_pitch -= look.y * turn * 0.7 * _look_direction()
 		_idle_time = 0.0
 	else:
 		_idle_time += delta
@@ -87,7 +96,7 @@ func _process(delta: float) -> void:
 	distance = clampf(distance, min_distance, max_distance)
 	_pitch = clampf(_pitch, deg_to_rad(min_pitch_deg), deg_to_rad(max_pitch_deg))
 
-	if _idle_time > recenter_delay and _target.forward_speed() > 2.0:
+	if Settings.read("recenter") and _idle_time > recenter_delay and _target.forward_speed() > 2.0:
 		_yaw = lerp_angle(_yaw, _heading_yaw(), 1.0 - exp(-recenter_speed * delta))
 
 	# Speed framing, eased so it never jumps when the car bumps or brakes.
@@ -107,6 +116,11 @@ func _process(delta: float) -> void:
 	rotation = Vector3(_pitch, _yaw, 0.0)
 	_arm.spring_length = lerpf(_arm.spring_length, distance + speed_pull_back * framing, 1.0 - exp(-8.0 * delta))
 	_camera.fov = _base_fov + speed_fov_widen * framing
+
+
+## 1, or -1 when the player wants up and down swapped.
+func _look_direction() -> float:
+	return -1.0 if Settings.read("invert_look") else 1.0
 
 
 ## Yaw that puts the camera directly behind the car's nose.
