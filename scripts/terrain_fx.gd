@@ -1,13 +1,14 @@
 class_name TerrainFX
 extends Node3D
 ## Bits of ground thrown up by the tyres, depending on what each one drives on:
-##   mud     big dark clumps flung up behind the wheels
+##   mud     dark lumps and a spray of wet droplets, only on the dark mud itself
 ##   dirt    brown dust puffs and a few small clods
 ##   sand    big pale dust clouds
 ##   grass   now and then a thin blade of grass
 ##   gravel  little grey chips and a faint dust
 ##   snow    nothing
-## Faster driving, wheelspin and sliding throw up more. Rain turns dirt to mud.
+## The faster the car goes, the more they throw up (sliding adds a little), and
+## crawling through mud throws up none at all. Rain turns dirt to mud.
 
 @export var car_path: NodePath
 @export var world_path: NodePath
@@ -18,15 +19,18 @@ const MUD_GRIP := 0.88   ## Tyres grip a little less in mud.
 ## How strongly each kind of particle shows on each surface (0 = none).
 const STYLE := {
 	World.Surface.GRASS: {"blade": 1.0},
-	World.Surface.DIRT: {"puff": 0.75, "chip": 0.6, "clump": 0.08},
-	World.Surface.MUD: {"clump": 1.0, "chip": 0.25},
+	World.Surface.DIRT: {"puff": 0.75, "chip": 0.6},
+	World.Surface.MUD: {"clump": 1.0, "drop": 1.0},
 	World.Surface.SAND: {"puff": 1.0, "chip": 0.3},
 	World.Surface.GRAVEL: {"chip": 0.9, "puff": 0.22},
 	World.Surface.SNOW: {},
 }
 ## Size of the dust puffs per surface.
 const PUFF_SIZE := {World.Surface.DIRT: 1.0, World.Surface.SAND: 1.8, World.Surface.GRAVEL: 0.7}
-const KINDS := ["puff", "chip", "clump", "blade"]
+const KINDS := ["puff", "chip", "clump", "drop", "blade"]
+const FULL_SPEED := 14.0        ## Speed (m/s) at which tyres throw up the most.
+const MUD_TINT := Color(0.34, 0.22, 0.12)   ## Keeps flying mud a warm brown against the blue skylight.
+const MUD_MIN_SPEED := 3.3      ## Below this (12 km/h) mud just squelches: no particles.
 
 var _car: Car
 var _world: World
@@ -42,6 +46,7 @@ class WheelFX:
 	var emitters := {}       # kind -> GPUParticles3D
 	var surface := -1
 	var color := Color.WHITE
+	var depth := 0.0         # How deep the mud or snow is here (m).
 
 
 func _ready() -> void:
@@ -69,6 +74,11 @@ func color_under(wheel_index: int) -> Color:
 	return _wheels[wheel_index].color if wheel_index < _wheels.size() else Color.WHITE
 
 
+## How deep the mud or snow under that tyre is (m); 0 on anything else.
+func depth_under(wheel_index: int) -> float:
+	return _wheels[wheel_index].depth if wheel_index < _wheels.size() else 0.0
+
+
 func _process(_delta: float) -> void:
 	var wet := _atmosphere.wetness()
 	_world.set_wetness(wet)
@@ -84,6 +94,7 @@ func _process(_delta: float) -> void:
 			var found := _world.surface_at_local(fx.wheel.contact_point, wet)
 			fx.surface = found[0]
 			fx.color = found[1]
+			fx.depth = found[2] if found.size() > 2 else 0.0
 			fx.wheel.surface_grip = MUD_GRIP if fx.surface == World.Surface.MUD else 1.0
 	for fx in _wheels:
 		_drive(fx)
@@ -94,7 +105,7 @@ func _drive(fx: WheelFX) -> void:
 	var active := wheel.grounded and not _car.freeze and fx.surface >= 0
 	var velocity := Vector3(wheel.contact_velocity.x, 0.0, wheel.contact_velocity.z)
 	var speed := velocity.length()
-	var intensity := clampf(smoothstep(1.0, 14.0, speed) + wheel.slip * 0.8, 0.0, 1.0) if active else 0.0
+	var intensity := _intensity(fx, speed) if active else 0.0
 	var style: Dictionary = STYLE.get(fx.surface, {})
 
 	# Emitters face along the tyre's travel; particles fly backwards and up.
@@ -102,6 +113,8 @@ func _drive(fx: WheelFX) -> void:
 	if heading.length_squared() < 0.5:
 		heading = Vector3.FORWARD
 	var xform := Transform3D(Basis.looking_at(heading, Vector3.UP), wheel.contact_point + Vector3.UP * 0.08)
+	# Mud comes off the back of the tyre, from the top of the mud it is sunk in.
+	var mud_xform := xform.translated_local(Vector3(0.0, 0.08, wheel.radius * 0.7))
 
 	for kind in KINDS:
 		var emitter: GPUParticles3D = fx.emitters[kind]
@@ -109,11 +122,11 @@ func _drive(fx: WheelFX) -> void:
 		if amount < 0.03:
 			emitter.emitting = false
 			continue
-		emitter.global_transform = xform
+		emitter.global_transform = mud_xform if kind in ["clump", "drop"] else xform
 		emitter.amount_ratio = clampf(amount, 0.0, 1.0)
 		var material := emitter.process_material as ParticleProcessMaterial
 		material.color = _tint(kind, fx.surface, fx.color)
-		var push := lerpf(0.7, 1.3, intensity)
+		var push := lerpf(0.55, 1.3, intensity)
 		material.initial_velocity_min = emitter.get_meta("speed_min") * push
 		material.initial_velocity_max = emitter.get_meta("speed_max") * push
 		if kind == "puff":
@@ -121,6 +134,18 @@ func _drive(fx: WheelFX) -> void:
 			material.scale_min = 0.55 * size
 			material.scale_max = 0.95 * size
 		emitter.emitting = true
+
+
+## How much a tyre throws up, 0..1: speed decides, sliding adds a little.
+func _intensity(fx: WheelFX, speed: float) -> float:
+	if fx.surface == World.Surface.MUD:
+		if speed < MUD_MIN_SPEED:
+			return 0.0
+		var pace := clampf(inverse_lerp(MUD_MIN_SPEED, FULL_SPEED, speed), 0.0, 1.0)
+		# Shallow mud has less to give than deep mud.
+		var plenty := remap(clampf(fx.depth, 0.05, 0.2), 0.05, 0.2, 0.65, 1.25)
+		return clampf((pace + fx.wheel.slip * 0.2 * pace) * plenty, 0.0, 1.0)
+	return clampf(smoothstep(1.0, FULL_SPEED, speed) + fx.wheel.slip * 0.3, 0.0, 1.0)
 
 
 ## Particle colour from the ground colour under the tyre.
@@ -137,7 +162,9 @@ func _tint(kind: String, surface: int, ground: Color) -> Color:
 		"chip":
 			return Color(0.55, 0.54, 0.52) if surface == World.Surface.GRAVEL else ground.darkened(0.1)
 		"clump":
-			return Color(0.36, 0.26, 0.17)
+			return ground.lerp(MUD_TINT, 0.6)
+		"drop":
+			return ground.lerp(MUD_TINT, 0.6).darkened(0.1)
 		"blade":
 			return ground.darkened(0.05)
 	return ground
@@ -187,18 +214,39 @@ func _make_emitter(kind: String) -> GPUParticles3D:
 			material.angular_velocity_min = -360.0
 			material.angular_velocity_max = 360.0
 		"clump":
-			# Heavy lumps of mud flung high behind the tyre.
-			emitter.amount = 64
-			emitter.lifetime = 1.0
-			material.direction = Vector3(0.0, 1.0, 1.0)
-			material.spread = 25.0
-			material.gravity = Vector3(0.0, -12.0, 0.0)
-			speed = Vector2(3.0, 6.5)
-			material.scale_min = 0.12
-			material.scale_max = 0.26
-			material.angular_velocity_min = -200.0
-			material.angular_velocity_max = 200.0
-			material.scale_curve = _curve([Vector2(0.0, 0.7), Vector2(0.15, 1.0), Vector2(0.85, 1.0), Vector2(1.0, 0.0)])
+			# Heavy lumps torn off the back of the tyre, tumbling back to earth.
+			emitter.amount = 48
+			emitter.lifetime = 1.1
+			_across_tyre(material)
+			material.direction = Vector3(0.0, 1.0, 0.75)
+			material.spread = 18.0
+			material.gravity = Vector3(0.0, -9.8, 0.0)
+			speed = Vector2(1.8, 5.2)
+			material.scale_min = 0.05
+			material.scale_max = 0.17
+			material.particle_flag_rotate_y = true
+			material.angle_min = 0.0
+			material.angle_max = 360.0
+			material.angular_velocity_min = -300.0
+			material.angular_velocity_max = 300.0
+			material.color_initial_ramp = _shades()
+			material.scale_curve = _curve([Vector2(0.0, 0.8), Vector2(0.1, 1.0), Vector2(0.9, 1.0), Vector2(1.0, 0.0)])
+		"drop":
+			# A fan of small wet droplets, stretched along the way they fly.
+			emitter.amount = 130
+			emitter.lifetime = 0.8
+			_across_tyre(material)
+			material.direction = Vector3(0.0, 0.9, 1.0)
+			material.spread = 32.0
+			material.gravity = Vector3(0.0, -9.8, 0.0)
+			material.damping_min = 0.3
+			material.damping_max = 1.2
+			speed = Vector2(1.6, 6.0)
+			material.scale_min = 0.018
+			material.scale_max = 0.055
+			material.particle_flag_align_y = true
+			material.color_initial_ramp = _shades()
+			material.scale_curve = _curve([Vector2(0.0, 1.0), Vector2(0.8, 0.8), Vector2(1.0, 0.0)])
 		"blade":
 			# The odd thin blade of grass, tumbling off the tyre.
 			emitter.amount = 6
@@ -252,18 +300,48 @@ func _build_meshes() -> void:
 	chip.material = solid
 	_meshes["chip"] = chip
 
-	var clump := SphereMesh.new()
-	clump.radius = 0.5
-	clump.height = 0.8
-	clump.radial_segments = 5
-	clump.rings = 2
-	clump.material = solid
-	_meshes["clump"] = clump
+	# Mud: damp but not glossy, or it mirrors the sky and turns grey. Lumps are lopsided.
+	var wet := StandardMaterial3D.new()
+	wet.vertex_color_use_as_albedo = true
+	wet.roughness = 0.8
+	wet.metallic_specular = 0.2
+	_meshes["clump"] = _lump(Vector3(1.0, 0.7, 0.8), 6, 3, 0.7, wet)
+	_meshes["drop"] = _lump(Vector3(0.7, 2.2, 0.7), 5, 2, 0.2, wet)
 
 	var blade := BoxMesh.new()
 	blade.size = Vector3(0.025, 0.2, 0.008)
 	blade.material = solid
 	_meshes["blade"] = blade
+
+
+## A faceted blob about 1 m across before stretching.
+func _lump(stretch: Vector3, segments: int, rings: int, wobble: float, material: Material) -> ArrayMesh:
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.5
+	sphere.height = 1.0
+	sphere.radial_segments = segments
+	sphere.rings = rings
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	LowPoly.add_part(st, sphere, Transform3D(Basis.from_scale(stretch), Vector3.ZERO), Color.WHITE, wobble)
+	var mesh := st.commit()
+	mesh.surface_set_material(0, material)
+	return mesh
+
+
+## Particles start anywhere across the width of the tyre.
+func _across_tyre(material: ParticleProcessMaterial) -> void:
+	material.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	material.emission_box_extents = Vector3(0.17, 0.05, 0.1)
+
+
+## Each bit of mud is a slightly different shade.
+func _shades() -> GradientTexture1D:
+	var gradient := Gradient.new()
+	gradient.colors = PackedColorArray([Color(0.72, 0.72, 0.72), Color.WHITE])
+	var texture := GradientTexture1D.new()
+	texture.gradient = gradient
+	return texture
 
 
 func _curve(points: Array) -> CurveTexture:

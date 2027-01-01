@@ -25,6 +25,7 @@ extends RayCast3D
 ## behind its centre (as a fraction of the radius), following the round tyre
 ## profile. That lets it climb onto rocks instead of sinking into them.
 const PROBE_OFFSETS := [-0.75, 0.75]
+const MAX_PLOUGH := 1700.0            ## Most that soft ground can hold one tyre back (N).
 const WHEEL_MESH := preload("res://models/suv_wheel.res")
 
 var grounded := false
@@ -44,6 +45,7 @@ var _visual: Node3D
 var _spin := 0.0
 var _spin_speed := 0.0
 var _parked := false
+var _drag := 1.0
 var _park_anchor := Vector3.ZERO
 
 
@@ -94,7 +96,8 @@ func simulate(car: Car, drive_force: float, brake_force: float, hold: bool, delt
 
 	# In soft ground the tyre settles below the surface, easing in and out so
 	# driving from grass onto snow is a gentle dip rather than a drop.
-	sink = move_toward(sink, sink_target, delta * 0.4)
+	sink = move_toward(sink, sink_target, delta * 0.5)
+	_drag = move_toward(_drag, soft_drag, delta * 10.0)
 	travel += sink
 
 	var up := global_basis.y
@@ -118,7 +121,7 @@ func simulate(car: Car, drive_force: float, brake_force: float, hold: bool, delt
 	var side_speed := patch_velocity.dot(side)
 	var mass_share := car.mass / car.wheels.size()
 
-	var longitudinal := drive_force - forward_speed * rolling_resistance * soft_drag
+	var longitudinal := drive_force - forward_speed * rolling_resistance
 	var lateral := -side_speed * mass_share / delta * side_grip
 	if brake_force > 0.0:
 		longitudinal += clampf(-forward_speed * mass_share / delta, -brake_force, brake_force)
@@ -146,7 +149,11 @@ func simulate(car: Car, drive_force: float, brake_force: float, hold: bool, delt
 		spinning = clampf((absf(longitudinal) - limit) / maxf(limit, 1.0), 0.0, 1.0)
 	slip = maxf(spinning, clampf(absf(side_speed) / 4.0, 0.0, 1.0))
 
-	car.apply_force(up * wheel_load + forward * tyre_force.x + side * tyre_force.y, hit_offset)
+	# Soft ground pushes back on the tyre as it ploughs through. That isn't grip,
+	# so it never costs steering; the cap keeps hitting a deep hole at speed a
+	# firm tug rather than a crash.
+	var plough := clampf(forward_speed * rolling_resistance * (_drag - 1.0), -MAX_PLOUGH, MAX_PLOUGH)
+	car.apply_force(up * wheel_load + forward * (tyre_force.x - plough) + side * tyre_force.y, hit_offset)
 
 	_spin_speed = forward_speed / radius
 	_update_visual(travel, delta)

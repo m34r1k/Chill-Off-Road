@@ -31,12 +31,17 @@ const DIRT := [
 const MUD_COLOR := Color(0.29, 0.21, 0.14)
 ## How readily each biome's roads turn muddy (same order as WorldGen.Biome).
 const MUD_BIOMES := [0.8, 1.0, 1.0, 0.0, 0.2]
+const MUD_EDGE := 0.82              ## Mud reaches this far across; beyond it is the grassy fringe.
+const MUD_FELT := 0.45              ## From this muddy on, tyres treat the road as mud.
+const MUD_SHALLOW := 0.05           ## Depth of the shallowest and the deepest mud (m).
+const MUD_DEEP := 0.26
 
 var gen: WorldGen
 
 var _links := {}   # Vector3i(cell x, cell z, direction) -> {"points", "rect"}
 var _mutex := Mutex.new()
 var _mud: FastNoiseLite
+var _softness: FastNoiseLite
 
 
 func _init(world_gen: WorldGen) -> void:
@@ -45,16 +50,37 @@ func _init(world_gen: WorldGen) -> void:
 	_mud.seed = gen.world_seed + 50
 	_mud.frequency = 0.012
 	_mud.fractal_octaves = 2
+	_softness = FastNoiseLite.new()
+	_softness.seed = gen.world_seed + 51
+	_softness.frequency = 0.03
+	_softness.fractal_octaves = 2
 
 
 ## How muddy a road is here, 0 (dry) to 1 (deep mud). Patches come and go
 ## along a road, and are common in the woods, rare in the mountains, and never
 ## in the desert.
 func mud_at(x: float, z: float, weights: PackedFloat32Array) -> float:
+	return smoothstep(0.18, 0.36, _mud.get_noise_2d(x, z)) * soak(weights)
+
+
+## How readily the soil here turns to mud, 0 (never) to 1.
+func soak(weights: PackedFloat32Array) -> float:
 	var biome := 0.0
 	for i in WorldGen.BIOME_COUNT:
 		biome += weights[i] * MUD_BIOMES[i]
-	return smoothstep(0.18, 0.36, _mud.get_noise_2d(x, z)) * smoothstep(0.3, 0.7, biome)
+	return smoothstep(0.3, 0.7, biome)
+
+
+## Random softness of the ground, 0 (firm just below) to 1 (a deep hole). It
+## wanders every few car lengths, so one patch of mud
+## or field of snow can hide shallow and deep spots.
+func softness_at(x: float, z: float) -> float:
+	return smoothstep(-0.38, 0.38, _softness.get_noise_2d(x, z))
+
+
+## Colour of muddy ground: the deeper it goes, the darker it looks.
+func mud_color(dirt: Color, mud: float, softness: float) -> Color:
+	return dirt.lerp(MUD_COLOR, mud * 0.85).darkened(0.3 * mud * softness)
 
 
 ## Where the junction of a grid cell is, in world x/z.

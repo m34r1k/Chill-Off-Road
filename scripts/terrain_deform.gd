@@ -19,10 +19,13 @@ extends Node3D
 ##   sink  how far the tyre settles in (m)
 ##   berm  height of the heaped edges either side of the rut (m)
 ##   drag  how much heavier the tyre rolls
+## Mud and snow are deeper in some spots than others: the tyre sinks as deep as
+## the ground is there, and berm and drag go from the first value where it's
+## shallowest to the second where it's deepest (`depth`, in m).
 const SOFT := {
-	World.Surface.MUD: {"sink": 0.08, "berm": 0.07, "drag": 2.2},
+	World.Surface.MUD: {"depth": [RoadNetwork.MUD_SHALLOW, RoadNetwork.MUD_DEEP], "berm": [0.04, 0.13], "drag": [1.8, 7.5]},
 	World.Surface.SAND: {"sink": 0.05, "berm": 0.05, "drag": 1.8},
-	World.Surface.SNOW: {"sink": 0.12, "berm": 0.1, "drag": 2.5},
+	World.Surface.SNOW: {"depth": [World.SNOW_SHALLOW, World.SNOW_DEEP], "berm": [0.05, 0.14], "drag": [1.6, 6.0]},
 }
 const SPACING := 0.45            ## Metres between cross-sections along a rut.
 const BREAK_DISTANCE := 3.0      ## A bigger jump (fast travel, reset) starts a new rut.
@@ -87,12 +90,20 @@ func _process(_delta: float) -> void:
 		var wheel := _car.wheels[i]
 		var surface := _fx.surface_under(i)
 		var soft: Dictionary = SOFT.get(surface, {})
+		if soft.has("depth"):
+			soft = _at_depth(soft, _fx.depth_under(i))
 		wheel.sink_target = soft.get("sink", 0.0)
 		wheel.soft_drag = soft.get("drag", 1.0)
 		if soft.is_empty() or not wheel.grounded or _car.freeze:
 			_end_rut(i)
 		else:
 			_press(i, wheel, surface, soft)
+
+
+## How mud or snow of a given depth (m) gives way.
+func _at_depth(limits: Dictionary, depth: float) -> Dictionary:
+	var t := clampf(inverse_lerp(limits.depth[0], limits.depth[1], depth), 0.0, 1.0)
+	return {"sink": depth, "berm": lerpf(limits.berm[0], limits.berm[1], t), "drag": lerpf(limits.drag[0], limits.drag[1], t)}
 
 
 func _press(i: int, wheel: Wheel, surface: int, soft: Dictionary) -> void:
@@ -149,9 +160,10 @@ func _colors(surface: int, ground: Color) -> Array:
 	var floor: Color
 	match surface:
 		World.Surface.MUD:
-			# Churned edges; the bottom is dark, wet and shiny.
+			# Churned edges; the bottom is dark and damp. Much shinier than this
+			# and it mirrors the sky, which turns brown mud blue.
 			slope = _wet(ground.darkened(0.1), 0.0)
-			floor = _wet(ground.darkened(0.28), 0.6)
+			floor = _wet(ground.darkened(0.1).lerp(Color(0.24, 0.15, 0.08), 0.45), 0.1)
 		World.Surface.SAND:
 			# Loose, pale sand pushed up; the packed bottom a shade darker.
 			slope = _wet(ground.lightened(0.05), 0.0)

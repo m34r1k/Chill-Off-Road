@@ -97,8 +97,10 @@ func _debug_text() -> String:
 	lines.append("blend      %s" % _blend_text(weights))
 	lines.append("climate    temperature %+.2f   moisture %+.2f" % [climate.x, climate.y])
 	lines.append("ground     height %.1f m   slope %.0f°" % [ground, slope])
-	var surface: int = _world.surface_at_local(local, _atmosphere.wetness())[0]
-	lines.append("surface    %s   (ground wetness %d%%)" % [World.SURFACE_NAMES[surface], roundi(_atmosphere.wetness() * 100.0)])
+	var found := _world.surface_at_local(local, _atmosphere.wetness())
+	var surface: int = found[0]
+	var depth := " %.0f cm deep" % (found[2] * 100.0) if found.size() > 2 else ""
+	lines.append("surface    %s%s   (ground wetness %d%%)" % [World.SURFACE_NAMES[surface], depth, roundi(_atmosphere.wetness() * 100.0)])
 	var deform := get_tree().get_first_node_in_group("terrain_deform") as TerrainDeform
 	if deform:
 		var sunk := 0.0

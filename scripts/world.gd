@@ -12,6 +12,9 @@ signal origin_shifted(offset: Vector3)
 
 ## What the ground under a tyre is made of.
 enum Surface { GRASS, DIRT, MUD, SAND, GRAVEL, SNOW }
+## Depth of the shallowest and the deepest snow (m).
+const SNOW_SHALLOW := 0.05
+const SNOW_DEEP := 0.26
 const SURFACE_NAMES := ["Grass", "Dirt", "Mud", "Sand", "Gravel", "Snow"]
 
 @export var target_path: NodePath
@@ -39,7 +42,7 @@ var _results_mutex := Mutex.new()
 var _ready_to_build: Array[Dictionary] = []
 var _max_tasks := 4
 var _ground_material: StandardMaterial3D
-var _road_material: StandardMaterial3D
+var _road_material: ShaderMaterial
 var _spawn_world := Vector3.ZERO
 var _near_roads: RoadNetwork.Field          # Roads around the car, for surface lookups.
 var _near_roads_at := Vector2(INF, INF)
@@ -50,7 +53,9 @@ func _ready() -> void:
 	roads = RoadNetwork.new(gen)
 	PropLibrary.warm_up()
 	_ground_material = LowPoly.vertex_color_material()
-	_road_material = LowPoly.vertex_color_material()
+	_road_material = ShaderMaterial.new()
+	_road_material.shader = preload("res://shaders/road.gdshader")
+	_road_material.set_shader_parameter("mud_color", RoadNetwork.MUD_COLOR)
 	_target = get_node(target_path)
 	_max_tasks = clampi(OS.get_processor_count() - 2, 2, 8)
 	# Start somewhere peaceful: on a road through the nearest calm meadow.
@@ -92,7 +97,9 @@ func road_distance_local(p: Vector3) -> float:
 
 
 ## What the ground is made of at a scene-space point, and its colour there,
-## as [Surface, Color]. `wetness` (0..1, from rain) turns dirt roads to mud.
+## as [Surface, Color], plus the depth in metres if it's mud or snow. `wetness` (0..1,
+## from rain) turns dirt roads to mud. This matches how the road is drawn, so
+## mud is only ever felt where the ground looks dark and muddy.
 func surface_at_local(p: Vector3, wetness := 0.0) -> Array:
 	var x := p.x + origin_offset.x
 	var z := p.z + origin_offset.z
@@ -100,13 +107,20 @@ func surface_at_local(p: Vector3, wetness := 0.0) -> Array:
 	var road := _roads_near(x, z).nearest(x, z, RoadNetwork.HALF_WIDTH + 1.0)
 	if road.x < RoadNetwork.HALF_WIDTH + 0.3:
 		var dirt := roads.dirt_color(weights)
+		if road.x < RoadNetwork.HALF_WIDTH * RoadNetwork.MUD_EDGE:
+			var patch := roads.mud_at(x, z, weights)
+			var rain := wetness * 0.8 * roads.soak(weights)
+			if maxf(patch, rain) > RoadNetwork.MUD_FELT:
+				var softness := roads.softness_at(x, z)
+				# Rain only softens the top of a dry road; patches go much deeper.
+				var depth := maxf(patch * lerpf(RoadNetwork.MUD_SHALLOW, RoadNetwork.MUD_DEEP, softness),
+						rain * lerpf(0.05, 0.1, softness))
+				var color := roads.mud_color(dirt, maxf(patch, rain), softness if patch > rain else 0.0)
+				return [Surface.MUD, color, depth]
 		if weights[WorldGen.Biome.DESERT] > 0.5:
 			return [Surface.SAND, dirt]
 		if weights[WorldGen.Biome.ALPINE] > 0.5:
 			return [Surface.GRAVEL, dirt]
-		var mud := maxf(roads.mud_at(x, z, weights), wetness * 0.8)
-		if mud > 0.45:
-			return [Surface.MUD, dirt.lerp(RoadNetwork.MUD_COLOR, 0.85)]
 		return [Surface.DIRT, dirt]
 
 	var h := gen.height_with(x, z, weights)
@@ -114,7 +128,7 @@ func surface_at_local(p: Vector3, wetness := 0.0) -> Array:
 	var color := gen.ground_color_at(x, z, weights, flatness, h)
 	var snow := weights[WorldGen.Biome.ALPINE] * clampf((h - WorldGen.SNOW_LINE) / 6.0, 0.0, 1.0) * smoothstep(0.6, 0.8, flatness)
 	if snow > 0.45:
-		return [Surface.SNOW, color]
+		return [Surface.SNOW, color, lerpf(SNOW_SHALLOW, SNOW_DEEP, roads.softness_at(x, z)) * snow]
 	if weights[WorldGen.Biome.DESERT] > 0.5:
 		return [Surface.SAND if flatness > 0.75 else Surface.GRAVEL, color]
 	if flatness < 0.72:
@@ -173,10 +187,9 @@ func _roads_near(x: float, z: float) -> RoadNetwork.Field:
 	return _near_roads
 
 
-## Rain darkens the dirt roads and gives them a wet sheen.
+## Rain darkens the dirt roads, turning them to mud where the soil allows it.
 func set_wetness(amount: float) -> void:
-	_road_material.albedo_color = Color.WHITE.darkened(amount * 0.3)
-	_road_material.roughness = lerpf(1.0, 0.4, amount)
+	_road_material.set_shader_parameter("wetness", amount)
 
 
 ## Moves the scene origin to a world position (fast travel). Everything that
@@ -418,7 +431,8 @@ func _add_road_surface(data: Dictionary, field: RoadNetwork.Field, base: Vector2
 				continue
 			var weights := gen.biome_weights(mid.x, mid.z)
 			var mud := roads.mud_at(mid.x, mid.z, weights)
-			var dirt := roads.dirt_color(weights).lerp(RoadNetwork.MUD_COLOR, mud * 0.85)
+			var dirt := roads.mud_color(roads.dirt_color(weights), mud, roads.softness_at(mid.x, mid.z))
+			var soak := roads.soak(weights)
 			var grass := gen.ground_color_at(mid.x, mid.z, weights, 1.0, mid.y)
 			var centre_grass := (0.2 + 0.4 * smoothstep(-0.3, 0.5, gen.variation(mid.x * 2.5, mid.z * 2.5))) * (1.0 - mud * 0.8)
 			var fringe := grass.lerp(dirt, 0.4)
@@ -439,7 +453,8 @@ func _add_road_surface(data: Dictionary, field: RoadNetwork.Field, base: Vector2
 				sections.append(row)
 			for band in 7:
 				var color: Color = band_colors[band]
-				color = Color(color.r * k, color.g * k, color.b * k)
+				# Alpha: how far rain can turn this band to mud (not the grassy fringe).
+				color = Color(color.r * k, color.g * k, color.b * k, 0.0 if band in [0, 6] else soak)
 				var a: Vector3 = sections[0][band]
 				var b: Vector3 = sections[0][band + 1]
 				var c: Vector3 = sections[1][band]
