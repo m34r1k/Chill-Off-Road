@@ -23,12 +23,23 @@ extends Node3D
 @export var recenter_delay := 2.5      ## Seconds of no camera input before drifting back.
 @export var recenter_speed := 1.2
 
+@export_group("Speed framing")
+## As the car speeds up, the camera eases back a little, widens slightly and
+## looks a touch ahead, so there's more of the road in view. All gentle.
+@export var speed_pull_back := 1.3     ## Extra distance at top speed (m).
+@export var speed_fov_widen := 4.0     ## Extra field of view at top speed (degrees).
+@export var look_ahead := 1.2          ## How far ahead of the car the view centres at top speed (m).
+@export var framing_response := 1.2    ## How quickly the framing follows changes in speed.
+
 var _target: Car
 var _yaw := 0.0
 var _pitch := deg_to_rad(-15.0)
 var _idle_time := 0.0
+var _speed_framing := 0.0
+var _base_fov := 65.0
 
 @onready var _arm: SpringArm3D = $SpringArm3D
+@onready var _camera: Camera3D = $SpringArm3D/Camera3D
 
 
 func _ready() -> void:
@@ -36,6 +47,7 @@ func _ready() -> void:
 	_target = get_node(target_path)
 	_arm.add_excluded_object(_target.get_rid())
 	_arm.spring_length = distance
+	_base_fov = _camera.fov
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	snap()
 
@@ -78,13 +90,26 @@ func _process(delta: float) -> void:
 	if _idle_time > recenter_delay and _target.forward_speed() > 2.0:
 		_yaw = lerp_angle(_yaw, _heading_yaw(), 1.0 - exp(-recenter_speed * delta))
 
-	var follow_point := _target.global_position + Vector3.UP * height_offset
-	global_position = global_position.lerp(follow_point, 1.0 - exp(-follow_sharpness * delta))
+	# Speed framing, eased so it never jumps when the car bumps or brakes.
+	var speed := clampf(Vector2(_target.linear_velocity.x, _target.linear_velocity.z).length() / _target.max_speed, 0.0, 1.0)
+	_speed_framing = lerpf(_speed_framing, speed, 1.0 - exp(-framing_response * delta))
+	var framing := smoothstep(0.15, 1.0, _speed_framing)
+	var travel := Vector3(_target.linear_velocity.x, 0.0, _target.linear_velocity.z)
+	var ahead := travel.normalized() * look_ahead * framing if travel.length() > 0.5 else Vector3.ZERO
+
+	# Stick to where the car is drawn this frame (between physics steps), so it
+	# never trails behind. Only the height is softened, to calm suspension bounce.
+	var follow_point := _target.get_global_transform_interpolated().origin + Vector3.UP * height_offset + ahead
+	global_position = Vector3(
+		follow_point.x,
+		lerpf(global_position.y, follow_point.y, 1.0 - exp(-follow_sharpness * delta)),
+		follow_point.z)
 	rotation = Vector3(_pitch, _yaw, 0.0)
-	_arm.spring_length = lerpf(_arm.spring_length, distance, 1.0 - exp(-8.0 * delta))
+	_arm.spring_length = lerpf(_arm.spring_length, distance + speed_pull_back * framing, 1.0 - exp(-8.0 * delta))
+	_camera.fov = _base_fov + speed_fov_widen * framing
 
 
 ## Yaw that puts the camera directly behind the car's nose.
 func _heading_yaw() -> float:
-	var nose := -_target.global_basis.z
+	var nose := -_target.get_global_transform_interpolated().basis.z
 	return atan2(-nose.x, -nose.z)

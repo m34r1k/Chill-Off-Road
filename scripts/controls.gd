@@ -26,9 +26,16 @@ func _ready() -> void:
 	_add("ui_right", [_axis(JOY_AXIS_LEFT_X, 1.0)])
 	_add("ui_up", [_axis(JOY_AXIS_LEFT_Y, -1.0)])
 	_add("ui_down", [_axis(JOY_AXIS_LEFT_Y, 1.0)])
+	_add("ui_cancel", [_button(JOY_BUTTON_B)])
+
+	# Map (pan with WASD / arrows / left stick, drag or wheel with the mouse)
+	_add("map", [_key(KEY_M), _button(JOY_BUTTON_BACK)])
+	_add("map_center", [_key(KEY_C), _button(JOY_BUTTON_RIGHT_STICK)])
+	_add("map_zoom_in", [_key(KEY_EQUAL), _key(KEY_KP_ADD), _axis(JOY_AXIS_TRIGGER_RIGHT, 1.0)], 0.3)
+	_add("map_zoom_out", [_key(KEY_MINUS), _key(KEY_KP_SUBTRACT), _axis(JOY_AXIS_TRIGGER_LEFT, 1.0)], 0.3)
 
 	# Tools
-	_add("toggle_debug", [_key(KEY_F3), _button(JOY_BUTTON_BACK)])
+	_add("toggle_debug", [_key(KEY_F3), _button(JOY_BUTTON_LEFT_STICK)])
 
 
 func _add(action: StringName, events: Array[InputEvent], deadzone := 0.2) -> void:

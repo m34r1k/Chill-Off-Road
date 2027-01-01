@@ -1,0 +1,287 @@
+class_name TerrainFX
+extends Node3D
+## Bits of ground thrown up by the tyres, depending on what each one drives on:
+##   mud     big dark clumps flung up behind the wheels
+##   dirt    brown dust puffs and a few small clods
+##   sand    big pale dust clouds
+##   grass   now and then a thin blade of grass
+##   gravel  little grey chips and a faint dust
+##   snow    nothing
+## Faster driving, wheelspin and sliding throw up more. Rain turns dirt to mud.
+
+@export var car_path: NodePath
+@export var world_path: NodePath
+@export var atmosphere_path: NodePath
+
+const MUD_GRIP := 0.88   ## Tyres grip a little less in mud.
+
+## How strongly each kind of particle shows on each surface (0 = none).
+const STYLE := {
+	World.Surface.GRASS: {"blade": 1.0},
+	World.Surface.DIRT: {"puff": 0.75, "chip": 0.6, "clump": 0.08},
+	World.Surface.MUD: {"clump": 1.0, "chip": 0.25},
+	World.Surface.SAND: {"puff": 1.0, "chip": 0.3},
+	World.Surface.GRAVEL: {"chip": 0.9, "puff": 0.22},
+	World.Surface.SNOW: {},
+}
+## Size of the dust puffs per surface.
+const PUFF_SIZE := {World.Surface.DIRT: 1.0, World.Surface.SAND: 1.8, World.Surface.GRAVEL: 0.7}
+const KINDS := ["puff", "chip", "clump", "blade"]
+
+var _car: Car
+var _world: World
+var _atmosphere: Atmosphere
+var _wheels: Array[WheelFX] = []
+var _next_check := 0
+var _meshes := {}
+
+
+## The emitters for one tyre and what it's currently driving on.
+class WheelFX:
+	var wheel: Wheel
+	var emitters := {}       # kind -> GPUParticles3D
+	var surface := -1
+	var color := Color.WHITE
+
+
+func _ready() -> void:
+	_car = get_node(car_path)
+	_world = get_node(world_path)
+	_atmosphere = get_node(atmosphere_path)
+	_build_meshes()
+	for wheel in _car.wheels:
+		var fx := WheelFX.new()
+		fx.wheel = wheel
+		for kind in KINDS:
+			var emitter := _make_emitter(kind)
+			add_child(emitter)
+			fx.emitters[kind] = emitter
+		_wheels.append(fx)
+
+
+## What the tyre under `wheel` is driving on, or -1 if it's in the air.
+func surface_under(wheel_index: int) -> int:
+	return _wheels[wheel_index].surface if wheel_index < _wheels.size() else -1
+
+
+## Colour of the ground under that tyre (from the last surface check).
+func color_under(wheel_index: int) -> Color:
+	return _wheels[wheel_index].color if wheel_index < _wheels.size() else Color.WHITE
+
+
+func _process(_delta: float) -> void:
+	var wet := _atmosphere.wetness()
+	_world.set_wetness(wet)
+	if _car.freeze:
+		# Waiting for the ground (start, fast travel): forget the old surfaces.
+		for fx in _wheels:
+			fx.surface = -1
+	# Looking up the ground is a little costly, so one tyre is checked per frame.
+	if not _wheels.is_empty():
+		_next_check = (_next_check + 1) % _wheels.size()
+		var fx := _wheels[_next_check]
+		if fx.wheel.grounded:
+			var found := _world.surface_at_local(fx.wheel.contact_point, wet)
+			fx.surface = found[0]
+			fx.color = found[1]
+			fx.wheel.surface_grip = MUD_GRIP if fx.surface == World.Surface.MUD else 1.0
+	for fx in _wheels:
+		_drive(fx)
+
+
+func _drive(fx: WheelFX) -> void:
+	var wheel := fx.wheel
+	var active := wheel.grounded and not _car.freeze and fx.surface >= 0
+	var velocity := Vector3(wheel.contact_velocity.x, 0.0, wheel.contact_velocity.z)
+	var speed := velocity.length()
+	var intensity := clampf(smoothstep(1.0, 14.0, speed) + wheel.slip * 0.8, 0.0, 1.0) if active else 0.0
+	var style: Dictionary = STYLE.get(fx.surface, {})
+
+	# Emitters face along the tyre's travel; particles fly backwards and up.
+	var heading := velocity / speed if speed > 0.5 else Vector3(-_car.global_basis.z.x, 0.0, -_car.global_basis.z.z).normalized()
+	if heading.length_squared() < 0.5:
+		heading = Vector3.FORWARD
+	var xform := Transform3D(Basis.looking_at(heading, Vector3.UP), wheel.contact_point + Vector3.UP * 0.08)
+
+	for kind in KINDS:
+		var emitter: GPUParticles3D = fx.emitters[kind]
+		var amount: float = style.get(kind, 0.0) * intensity
+		if amount < 0.03:
+			emitter.emitting = false
+			continue
+		emitter.global_transform = xform
+		emitter.amount_ratio = clampf(amount, 0.0, 1.0)
+		var material := emitter.process_material as ParticleProcessMaterial
+		material.color = _tint(kind, fx.surface, fx.color)
+		var push := lerpf(0.7, 1.3, intensity)
+		material.initial_velocity_min = emitter.get_meta("speed_min") * push
+		material.initial_velocity_max = emitter.get_meta("speed_max") * push
+		if kind == "puff":
+			var size: float = PUFF_SIZE.get(fx.surface, 1.0)
+			material.scale_min = 0.55 * size
+			material.scale_max = 0.95 * size
+		emitter.emitting = true
+
+
+## Particle colour from the ground colour under the tyre.
+func _tint(kind: String, surface: int, ground: Color) -> Color:
+	match kind:
+		"puff":
+			match surface:
+				World.Surface.SAND:
+					return Color(ground.darkened(0.06), 0.7)
+				World.Surface.GRAVEL:
+					return Color(ground.lightened(0.15), 0.25)
+			# Dust looks a little paler than the earth it comes from.
+			return Color(ground.lightened(0.15), 0.45)
+		"chip":
+			return Color(0.55, 0.54, 0.52) if surface == World.Surface.GRAVEL else ground.darkened(0.1)
+		"clump":
+			return Color(0.36, 0.26, 0.17)
+		"blade":
+			return ground.darkened(0.05)
+	return ground
+
+
+# --- Building the emitters ---------------------------------------------------------
+
+func _make_emitter(kind: String) -> GPUParticles3D:
+	var material := ParticleProcessMaterial.new()
+	material.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	material.emission_sphere_radius = 0.15
+	material.inherit_velocity_ratio = 0.3
+	var emitter := GPUParticles3D.new()
+	emitter.local_coords = false
+	emitter.fixed_fps = 0
+	emitter.emitting = false
+	emitter.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	emitter.visibility_aabb = AABB(Vector3(-30.0, -10.0, -30.0), Vector3(60.0, 30.0, 60.0))
+	emitter.process_material = material
+	emitter.draw_pass_1 = _meshes[kind]
+	var speed := Vector2.ZERO
+
+	match kind:
+		"puff":
+			# Soft dust that swells, drifts up a little and fades away.
+			emitter.amount = 24
+			emitter.lifetime = 1.8
+			material.direction = Vector3(0.0, 0.5, 1.0)
+			material.spread = 35.0
+			material.gravity = Vector3(0.0, 0.25, 0.0)
+			material.damping_min = 1.5
+			material.damping_max = 2.0
+			speed = Vector2(0.8, 2.2)
+			material.scale_curve = _curve([Vector2(0.0, 0.35), Vector2(0.4, 0.8), Vector2(1.0, 1.0)])
+			material.color_ramp = _fade([Vector2(0.0, 0.0), Vector2(0.12, 1.0), Vector2(0.5, 0.7), Vector2(1.0, 0.0)])
+		"chip":
+			# Small clods or stones that pop out and fall back.
+			emitter.amount = 16
+			emitter.lifetime = 0.7
+			material.direction = Vector3(0.0, 0.8, 1.0)
+			material.spread = 30.0
+			material.gravity = Vector3(0.0, -9.8, 0.0)
+			speed = Vector2(1.5, 3.5)
+			material.scale_min = 0.035
+			material.scale_max = 0.075
+			material.scale_curve = _curve([Vector2(0.0, 1.0), Vector2(0.8, 1.0), Vector2(1.0, 0.0)])
+			material.angular_velocity_min = -360.0
+			material.angular_velocity_max = 360.0
+		"clump":
+			# Heavy lumps of mud flung high behind the tyre.
+			emitter.amount = 64
+			emitter.lifetime = 1.0
+			material.direction = Vector3(0.0, 1.0, 1.0)
+			material.spread = 25.0
+			material.gravity = Vector3(0.0, -12.0, 0.0)
+			speed = Vector2(3.0, 6.5)
+			material.scale_min = 0.12
+			material.scale_max = 0.26
+			material.angular_velocity_min = -200.0
+			material.angular_velocity_max = 200.0
+			material.scale_curve = _curve([Vector2(0.0, 0.7), Vector2(0.15, 1.0), Vector2(0.85, 1.0), Vector2(1.0, 0.0)])
+		"blade":
+			# The odd thin blade of grass, tumbling off the tyre.
+			emitter.amount = 6
+			emitter.lifetime = 0.7
+			material.direction = Vector3(0.0, 0.9, 1.0)
+			material.spread = 30.0
+			material.gravity = Vector3(0.0, -6.0, 0.0)
+			speed = Vector2(1.2, 2.6)
+			material.scale_min = 0.8
+			material.scale_max = 1.3
+			material.particle_flag_align_y = true
+			material.scale_curve = _curve([Vector2(0.0, 1.0), Vector2(0.8, 1.0), Vector2(1.0, 0.0)])
+
+	emitter.set_meta("speed_min", speed.x)
+	emitter.set_meta("speed_max", speed.y)
+	return emitter
+
+
+func _build_meshes() -> void:
+	# Particle colours already arrive in linear space, so no sRGB conversion here.
+	var solid := StandardMaterial3D.new()
+	solid.vertex_color_use_as_albedo = true
+	solid.roughness = 0.9
+
+	# Dust: soft round billboards that always face the camera.
+	var soft := StandardMaterial3D.new()
+	soft.vertex_color_use_as_albedo = true
+	soft.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	soft.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	soft.billboard_keep_scale = true
+	soft.roughness = 1.0
+	soft.disable_receive_shadows = true
+	var blob := Gradient.new()
+	blob.offsets = PackedFloat32Array([0.0, 0.45, 1.0])
+	blob.colors = PackedColorArray([Color(1, 1, 1, 1), Color(1, 1, 1, 0.55), Color(1, 1, 1, 0)])
+	var blob_texture := GradientTexture2D.new()
+	blob_texture.gradient = blob
+	blob_texture.fill = GradientTexture2D.FILL_RADIAL
+	blob_texture.fill_from = Vector2(0.5, 0.5)
+	blob_texture.fill_to = Vector2(0.5, 0.0)
+	blob_texture.width = 64
+	blob_texture.height = 64
+	soft.albedo_texture = blob_texture
+
+	var puff := QuadMesh.new()
+	puff.size = Vector2(1.4, 1.4)
+	puff.material = soft
+	_meshes["puff"] = puff
+
+	var chip := BoxMesh.new()
+	chip.material = solid
+	_meshes["chip"] = chip
+
+	var clump := SphereMesh.new()
+	clump.radius = 0.5
+	clump.height = 0.8
+	clump.radial_segments = 5
+	clump.rings = 2
+	clump.material = solid
+	_meshes["clump"] = clump
+
+	var blade := BoxMesh.new()
+	blade.size = Vector3(0.025, 0.2, 0.008)
+	blade.material = solid
+	_meshes["blade"] = blade
+
+
+func _curve(points: Array) -> CurveTexture:
+	var curve := Curve.new()
+	for p in points:
+		curve.add_point(p)
+	var texture := CurveTexture.new()
+	texture.curve = curve
+	return texture
+
+
+## A white gradient whose alpha follows the given (offset, alpha) points.
+func _fade(points: Array) -> GradientTexture1D:
+	var gradient := Gradient.new()
+	gradient.offsets = PackedFloat32Array()
+	gradient.colors = PackedColorArray()
+	for p in points:
+		gradient.add_point(p.x, Color(1.0, 1.0, 1.0, p.y))
+	var texture := GradientTexture1D.new()
+	texture.gradient = gradient
+	return texture

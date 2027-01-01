@@ -17,18 +17,20 @@ const PRESETS := {
 	"Night": 23.0,
 }
 
-## Sky colours through the day: [hour, zenith, horizon, sun].
+## Sky colours through the day: [hour, zenith, horizon (toward the sun), sun].
+## Kept warm-gold at the ends of the day rather than pink, with a deep blue
+## zenith, so warm light and cool shade read clearly against each other.
 const PALETTE := [
 	[0.0, Color(0.02, 0.03, 0.08), Color(0.06, 0.08, 0.16), Color(0.5, 0.3, 0.3)],
 	[4.5, Color(0.03, 0.04, 0.1), Color(0.1, 0.1, 0.2), Color(0.6, 0.35, 0.3)],
-	[5.5, Color(0.12, 0.14, 0.32), Color(0.55, 0.4, 0.45), Color(1.0, 0.5, 0.35)],
-	[6.5, Color(0.22, 0.32, 0.58), Color(0.98, 0.66, 0.45), Color(1.0, 0.62, 0.38)],
-	[8.5, Color(0.28, 0.5, 0.85), Color(0.76, 0.83, 0.9), Color(1.0, 0.9, 0.76)],
-	[12.5, Color(0.22, 0.47, 0.88), Color(0.7, 0.82, 0.95), Color(1.0, 0.97, 0.92)],
-	[16.0, Color(0.25, 0.46, 0.84), Color(0.8, 0.82, 0.86), Color(1.0, 0.88, 0.7)],
-	[17.75, Color(0.3, 0.4, 0.68), Color(1.0, 0.72, 0.46), Color(1.0, 0.64, 0.34)],
-	[19.0, Color(0.16, 0.18, 0.4), Color(0.9, 0.45, 0.38), Color(1.0, 0.42, 0.26)],
-	[20.0, Color(0.05, 0.06, 0.18), Color(0.26, 0.2, 0.36), Color(0.7, 0.3, 0.3)],
+	[5.5, Color(0.11, 0.14, 0.3), Color(0.58, 0.42, 0.4), Color(1.0, 0.5, 0.32)],
+	[6.5, Color(0.22, 0.33, 0.58), Color(0.98, 0.72, 0.48), Color(1.0, 0.64, 0.38)],
+	[8.5, Color(0.25, 0.46, 0.8), Color(0.74, 0.82, 0.9), Color(1.0, 0.89, 0.75)],
+	[12.5, Color(0.2, 0.43, 0.82), Color(0.68, 0.79, 0.91), Color(1.0, 0.95, 0.87)],
+	[16.0, Color(0.22, 0.43, 0.79), Color(0.78, 0.8, 0.84), Color(1.0, 0.87, 0.7)],
+	[17.75, Color(0.25, 0.37, 0.63), Color(1.0, 0.76, 0.48), Color(1.0, 0.67, 0.37)],
+	[19.0, Color(0.14, 0.17, 0.37), Color(0.94, 0.52, 0.34), Color(1.0, 0.45, 0.25)],
+	[20.0, Color(0.05, 0.06, 0.18), Color(0.28, 0.2, 0.34), Color(0.7, 0.3, 0.3)],
 	[24.0, Color(0.02, 0.03, 0.08), Color(0.06, 0.08, 0.16), Color(0.5, 0.3, 0.3)],
 ]
 
@@ -46,6 +48,9 @@ const PALETTE := [
 @export var day_length_minutes := 24.0 ## Real minutes for a full day when time flows.
 @export var wind := Vector2(0.006, 0.002) ## How fast clouds drift.
 
+## How far the world is loaded; fog is fully opaque by here. Set by main.gd.
+var view_distance := 350.0
+
 ## Settings the player chooses (the menu writes these).
 var time_of_day := 18.0
 var flow := false
@@ -57,6 +62,7 @@ var _time := 18.0
 var _coverage := 0.35
 var _mist := 0.0
 var _rain := 0.0
+var _wet := 0.0
 var _cloud_offset := Vector2.ZERO
 
 var _environment: Environment
@@ -92,11 +98,19 @@ func _process(delta: float) -> void:
 	_coverage = lerpf(_coverage, target_coverage, _ease(1.5, delta))
 	_mist = lerpf(_mist, 1.0 if weather == Weather.MISTY else 0.0, _ease(0.8, delta))
 	_rain = lerpf(_rain, 1.0 if weather == Weather.RAIN else 0.0, _ease(0.8, delta))
+	if not get_tree().paused:
+		_wet = move_toward(_wet, 1.0, delta / 20.0) if _rain > 0.5 else move_toward(_wet, 0.0, delta / 90.0)
 	_apply()
+
+
+## How wet the ground is, 0..1. Soaks up over a rainy spell and dries slowly.
+func wetness() -> float:
+	return _wet
 
 
 ## Jump straight to the current settings with no blending.
 func snap() -> void:
+	_wet = 1.0 if weather == Weather.RAIN else 0.0
 	_time = time_of_day
 	_coverage = maxf(cloud_coverage, 0.85) if weather == Weather.RAIN else cloud_coverage
 	_mist = 1.0 if weather == Weather.MISTY else 0.0
@@ -131,15 +145,21 @@ func _apply() -> void:
 	var sun_color: Color = colors[2]
 	var daylight := smoothstep(-0.08, 0.2, sun_dir.y)
 	var night := 1.0 - smoothstep(-0.25, 0.0, sun_dir.y)
+	var low_sun := (1.0 - smoothstep(0.0, 0.5, sun_dir.y)) * daylight
 
 	# Heavy cloud, mist and rain wash colour out of the sky.
 	var gloom := clampf((_coverage - 0.55) / 0.45, 0.0, 1.0) * 0.55 + _rain * 0.35 + _mist * 0.15
 	zenith = _desaturate(zenith, gloom).darkened(_rain * 0.25)
 	horizon = _desaturate(horizon, gloom * 0.8).darkened(_rain * 0.15)
+	# Facing away from a low sun, the horizon is cooler: a pale, softly blue haze
+	# (blended from the zenith, not the warm horizon, so it never turns lilac).
+	var pale_blue := _desaturate(zenith.lightened(0.42), 0.35)
+	var horizon_away := horizon.lerp(pale_blue, 0.7 * low_sun * (1.0 - gloom))
 
 	_sky.set_shader_parameter("zenith_color", zenith)
 	_sky.set_shader_parameter("horizon_color", horizon)
-	_sky.set_shader_parameter("ground_color", horizon.darkened(0.5))
+	_sky.set_shader_parameter("horizon_away_color", horizon_away)
+	_sky.set_shader_parameter("ground_color", horizon.lerp(horizon_away, 0.5).darkened(0.5))
 	_sky.set_shader_parameter("sun_direction", sun_dir)
 	_sky.set_shader_parameter("sun_color", sun_color)
 	_sky.set_shader_parameter("sun_glow", 0.5 * (1.0 - gloom))
@@ -149,7 +169,9 @@ func _apply() -> void:
 	_sky.set_shader_parameter("cloud_offset", _cloud_offset)
 	var cloud_lit := Color(0.12, 0.14, 0.2).lerp(Color.WHITE.lerp(sun_color, 0.35), daylight)
 	_sky.set_shader_parameter("cloud_light_color", cloud_lit.darkened(_rain * 0.35))
-	_sky.set_shader_parameter("cloud_shadow_color", horizon.lerp(zenith, 0.4).darkened(0.25 + _rain * 0.3))
+	# Cloud shade: a soft grey leaning toward the sky's own colour, never a hole.
+	var cloud_shade := _desaturate(cloud_lit.lerp(zenith, 0.25), 0.7).darkened(0.16 + _rain * 0.3)
+	_sky.set_shader_parameter("cloud_shadow_color", cloud_shade)
 
 	# Sun and moon. Only one of them casts shadows at a time.
 	var cloud_dimming := lerpf(1.0, 0.3, _coverage * _coverage)
@@ -163,12 +185,19 @@ func _apply() -> void:
 		_moon.global_basis = Basis.looking_at(sun_dir)
 		_moon.light_energy = 0.35 * night * lerpf(1.0, 0.4, _coverage)
 
-	# At night the sky is nearly black, so lean on a soft moonlit blue instead.
-	_environment.ambient_light_color = horizon.lerp(zenith, 0.5).lerp(Color(0.38, 0.45, 0.62), night)
-	_environment.ambient_light_sky_contribution = lerpf(0.8, 0.35, night)
-	_environment.ambient_light_energy = lerpf(0.75, 1.0, daylight)
-	_environment.fog_light_color = horizon
-	_environment.fog_density = 0.0015 + _mist * 0.012 + _rain * 0.005
+	# Shade is lit by the open sky, so it leans cool and blue against the warm
+	# sun. At night the sky is nearly black: lean on a soft moonlit blue instead.
+	var skylight := _desaturate(zenith, 0.25).lerp(Color(0.66, 0.74, 0.88), 0.4)
+	_environment.ambient_light_color = skylight.lerp(Color(0.38, 0.45, 0.62), night)
+	_environment.ambient_light_sky_contribution = lerpf(0.5, 0.3, night)
+	_environment.ambient_light_energy = lerpf(1.0, 0.85, daylight)
+	# Haze: clear close by, thickening with distance, and fully opaque just
+	# before the edge of the loaded world so distant hills melt into the sky.
+	_environment.fog_light_color = horizon.lerp(horizon_away, 0.5)
+	_environment.fog_sun_scatter = lerpf(0.12, 0.35, low_sun) * (1.0 - gloom)
+	_environment.fog_depth_end = lerpf(lerpf(view_distance, view_distance * 0.6, _rain), 140.0, _mist)
+	_environment.fog_depth_begin = lerpf(view_distance * 0.12, 5.0, _mist)
+	_environment.fog_depth_curve = lerpf(1.6, 1.0, maxf(_mist, _rain))
 	_environment.fog_height_density = _mist * 0.12
 	_environment.fog_sky_affect = _mist * 0.5 + _rain * 0.3
 
@@ -245,3 +274,5 @@ func _update_rain(daylight: float) -> void:
 	var camera := get_viewport().get_camera_3d()
 	if camera:
 		_rain_particles.global_position = camera.global_position + Vector3.UP * 14.0
+		# Mist hugs the ground around the player, wherever the terrain is.
+		_environment.fog_height = camera.global_position.y + 2.0

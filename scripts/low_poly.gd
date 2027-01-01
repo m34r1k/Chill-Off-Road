@@ -22,6 +22,36 @@ static func add_triangle(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, co
 	st.add_vertex(c)
 
 
+## Adds a primitive shape (cylinder, cone, sphere...) as flat-shaded facets.
+## `wobble` pushes each vertex in or out a little so shapes look hand-made;
+## vertices at the same spot move together, so the surface never cracks.
+static func add_part(st: SurfaceTool, primitive: PrimitiveMesh, xform: Transform3D, color: Color, wobble := 0.0) -> void:
+	for tri in part_triangles(primitive, xform, wobble):
+		add_triangle(st, tri[0], tri[1], tri[2], color, (tri[0] + tri[1] + tri[2]) / 3.0 - xform.origin)
+
+
+## The triangles of a primitive after transforming and wobbling, as [a, b, c] arrays.
+static func part_triangles(primitive: PrimitiveMesh, xform: Transform3D, wobble := 0.0) -> Array:
+	var arrays := primitive.get_mesh_arrays()
+	var source: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+	var triangles := []
+	for i in range(0, indices.size(), 3):
+		triangles.append([
+			xform * _wobbled(source[indices[i]], wobble),
+			xform * _wobbled(source[indices[i + 1]], wobble),
+			xform * _wobbled(source[indices[i + 2]], wobble),
+		])
+	return triangles
+
+
+static func _wobbled(p: Vector3, amount: float) -> Vector3:
+	if amount == 0.0:
+		return p
+	var k := float(absi(hash(p.snapped(Vector3.ONE * 0.001))) % 1000) / 1000.0
+	return p * (1.0 + (k - 0.5) * amount)
+
+
 static func vertex_color_material() -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()
 	material.vertex_color_use_as_albedo = true

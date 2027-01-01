@@ -27,14 +27,21 @@ extends RigidBody3D
 var wheels: Array[Wheel] = []
 var spawn_transform := Transform3D.IDENTITY
 var surface_grip := 1.0 ## Multiplies tyre grip; weather lowers it slightly when wet.
+var distance_driven := 0.0 ## Metres driven on the ground this session.
+var power := 1.0           ## Engine health: 1 = fine, 0 = the engine has died.
+var wrecked := false       ## Done for: no driving, and R asks for a fresh car instead.
 
 var _steer := 0.0
 var _flipped_time := 0.0
 var _recovering := false
 var _headlights_on := false
+var _recover_tween: Tween
+
+var _brake_glow := 0.0
 
 @onready var _beams: Array[SpotLight3D] = [$BeamL, $BeamR]
-@onready var _lamp_material: StandardMaterial3D = ($HeadlightL.mesh as BoxMesh).material
+@onready var _lamp_material := ($HeadlightL as MeshInstance3D).get_active_material(0) as StandardMaterial3D
+@onready var _tail_material := ($TailLights as MeshInstance3D).get_active_material(0) as StandardMaterial3D
 
 
 func _ready() -> void:
@@ -53,6 +60,9 @@ func _physics_process(delta: float) -> void:
 	var speed := forward_speed()
 	var accel := Input.get_action_strength("accelerate")
 	var back := Input.get_action_strength("brake")
+	if wrecked:
+		accel = 0.0
+		back = 0.0
 
 	# One pedal brakes when moving the other way, and drives otherwise.
 	var drive := 0.0
@@ -73,13 +83,13 @@ func _physics_process(delta: float) -> void:
 
 	var top_speed := max_speed if drive >= 0.0 else reverse_speed
 	var falloff := clampf(1.0 - absf(speed) / top_speed, 0.0, 1.0)
-	var drive_per_wheel := engine_force * drive * falloff / wheels.size()
+	var drive_per_wheel := engine_force * power * drive * falloff / wheels.size()
 	var brake_per_wheel := brake_force * braking / wheels.size()
 	if drive == 0.0 and braking == 0.0:
 		brake_per_wheel = engine_braking / wheels.size()
 
 	# Steering gets gentler as speed rises.
-	var steer_input := Input.get_axis("steer_left", "steer_right")
+	var steer_input := 0.0 if wrecked else Input.get_axis("steer_left", "steer_right")
 	_steer = move_toward(_steer, steer_input, steer_speed * delta)
 	var speed_t := clampf(absf(speed) / max_speed, 0.0, 1.0)
 	var steer_angle := deg_to_rad(lerpf(max_steer_deg, high_speed_steer_deg, speed_t)) * _steer
@@ -89,10 +99,16 @@ func _physics_process(delta: float) -> void:
 			wheel.rotation.y = -steer_angle
 		wheel.simulate(self, drive_per_wheel, brake_per_wheel, hold, delta)
 
+	# Tail lights: soft when the headlights are on, bright while braking.
+	_brake_glow = move_toward(_brake_glow, 1.0 if braking > 0.05 else 0.0, delta * 10.0)
+	_tail_material.emission_energy_multiplier = lerpf(1.2 if _headlights_on else 0.3, 3.0, _brake_glow)
+
 	apply_central_force(-linear_velocity * linear_velocity.length() * air_drag)
+	if grounded_wheel_count() > 0:
+		distance_driven += Vector2(linear_velocity.x, linear_velocity.z).length() * delta
 
 	_check_flip(delta)
-	if Input.is_action_just_pressed("reset_car"):
+	if Input.is_action_just_pressed("reset_car") and not wrecked:
 		recover()
 	if global_position.y < kill_height:
 		place(spawn_transform)
@@ -124,10 +140,32 @@ func set_headlights(on: bool) -> void:
 
 ## Teleports the car and makes this its respawn point.
 func place(xform: Transform3D) -> void:
+	# A teleport cancels any recovery that was under way.
+	if _recover_tween:
+		_recover_tween.kill()
+		_recover_tween = null
+	if _recovering:
+		_recovering = false
+		_flipped_time = 0.0
+		freeze = false
 	spawn_transform = xform
 	global_transform = xform
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
+	reset_physics_interpolation()
+
+
+## Moves the car when the world re-centres itself (floating origin).
+func shift_origin(offset: Vector3) -> void:
+	global_position -= offset
+	spawn_transform.origin -= offset
+	for wheel in wheels:
+		wheel.shift_origin(offset)
+	reset_physics_interpolation()
+
+
+func is_recovering() -> bool:
+	return _recovering
 
 
 ## Gently lifts the car and turns it upright, keeping the way it was facing.
@@ -153,13 +191,14 @@ func recover() -> void:
 	var from := global_transform
 	var to := Transform3D(Basis.looking_at(heading.normalized(), Vector3.UP), target_position)
 
-	var tween := create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
-	tween.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	tween.tween_method(func(t: float) -> void: global_transform = from.interpolate_with(to, t), 0.0, 1.0, 1.4)
-	tween.tween_callback(_end_recover)
+	_recover_tween = create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
+	_recover_tween.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_recover_tween.tween_method(func(t: float) -> void: global_transform = from.interpolate_with(to, t), 0.0, 1.0, 1.4)
+	_recover_tween.tween_callback(_end_recover)
 
 
 func _end_recover() -> void:
+	_recover_tween = null
 	freeze = false
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
@@ -168,6 +207,8 @@ func _end_recover() -> void:
 
 
 func _check_flip(delta: float) -> void:
+	if wrecked:
+		return
 	var upright := global_basis.y.dot(Vector3.UP)
 	if upright < 0.3 and linear_velocity.length() < 3.0:
 		_flipped_time += delta
@@ -178,7 +219,7 @@ func _check_flip(delta: float) -> void:
 
 
 func _ground_height_below(point: Vector3) -> float:
-	var query := PhysicsRayQueryParameters3D.create(point + Vector3.UP * 50.0, point + Vector3.DOWN * 200.0)
+	var query := PhysicsRayQueryParameters3D.create(point + Vector3.UP * 300.0, point + Vector3.DOWN * 200.0)
 	query.exclude = [get_rid()]
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	return hit.position.y if hit else point.y

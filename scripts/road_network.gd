@@ -1,0 +1,384 @@
+class_name RoadNetwork
+extends RefCounted
+## A web of winding dirt roads across the infinite world.
+##
+## Junctions sit on a jittered grid, and neighbouring junctions are sometimes
+## linked. Each link is laid out by bending it, again and again, toward the
+## gentlest ground between its ends, so roads curve around hills, skirt cliffs
+## and wind up mountains instead of running straight. A road's height is the
+## terrain smoothed along its length, so it cuts through bumps and fills dips.
+## Everything is deterministic, cached, and safe to use from worker threads.
+
+const CELL := 600.0                 ## Spacing of the junction grid (m).
+const LINK_CHANCE := [0.7, 0.6]     ## Chance a junction links east / south.
+const HALF_WIDTH := 2.6             ## Half the width of the dirt surface.
+const FLAT_EDGE := 3.8              ## The ground fully follows the road out to here...
+const SHOULDER := 16.0              ## ...and is back to untouched terrain by here at most.
+const STEP := 2.0                   ## Spacing of road points along a road.
+const SMOOTH_RADIUS := 8            ## Points either side averaged for the road's height.
+const MAX_GRADE := 0.28             ## Steepest climb allowed; steeper ground is cut or filled.
+
+## Dirt colours per biome (same order as WorldGen.Biome).
+const DIRT := [
+	Color(0.56, 0.48, 0.38),  # Meadow
+	Color(0.46, 0.39, 0.31),  # Pine forest
+	Color(0.56, 0.46, 0.34),  # Autumn woods
+	Color(0.71, 0.56, 0.4),   # Desert: compacted sand, a shade darker than the dunes
+	Color(0.55, 0.49, 0.42),  # Alpine gravel
+]
+
+## Muddy stretches: dark, wet earth churned into ruts.
+const MUD_COLOR := Color(0.29, 0.21, 0.14)
+## How readily each biome's roads turn muddy (same order as WorldGen.Biome).
+const MUD_BIOMES := [0.8, 1.0, 1.0, 0.0, 0.2]
+
+var gen: WorldGen
+
+var _links := {}   # Vector3i(cell x, cell z, direction) -> {"points", "rect"}
+var _mutex := Mutex.new()
+var _mud: FastNoiseLite
+
+
+func _init(world_gen: WorldGen) -> void:
+	gen = world_gen
+	_mud = FastNoiseLite.new()
+	_mud.seed = gen.world_seed + 50
+	_mud.frequency = 0.012
+	_mud.fractal_octaves = 2
+
+
+## How muddy a road is here, 0 (dry) to 1 (deep mud). Patches come and go
+## along a road, and are common in the woods, rare in the mountains, and never
+## in the desert.
+func mud_at(x: float, z: float, weights: PackedFloat32Array) -> float:
+	var biome := 0.0
+	for i in WorldGen.BIOME_COUNT:
+		biome += weights[i] * MUD_BIOMES[i]
+	return smoothstep(0.18, 0.36, _mud.get_noise_2d(x, z)) * smoothstep(0.3, 0.7, biome)
+
+
+## Where the junction of a grid cell is, in world x/z.
+func junction(cell: Vector2i) -> Vector2:
+	return Vector2((cell.x + 0.2 + 0.6 * _hash01(cell, 1)) * CELL, (cell.y + 0.2 + 0.6 * _hash01(cell, 2)) * CELL)
+
+
+## Every road that passes through `rect` (world x/z), as points [x, road height, z].
+## Lays out any roads around here that haven't been worked out yet.
+func roads_near(rect: Rect2) -> Array[PackedVector3Array]:
+	var result: Array[PackedVector3Array] = []
+	# Roads can bend a long way from the straight line between their junctions.
+	var x0 := floori((rect.position.x - CELL * 1.6) / CELL)
+	var x1 := floori((rect.end.x + CELL * 0.6) / CELL)
+	var z0 := floori((rect.position.y - CELL * 1.6) / CELL)
+	var z1 := floori((rect.end.y + CELL * 0.6) / CELL)
+	for cz in range(z0, z1 + 1):
+		for cx in range(x0, x1 + 1):
+			for dir in 2:
+				var road := _road(Vector2i(cx, cz), dir)
+				if road.points.size() > 1 and road.rect.intersects(rect):
+					result.append(road.points)
+	return result
+
+
+## Roads that could pass through `rect` but haven't been laid out yet, as keys
+## for lay_link(). Lets callers spread the work over several threads.
+func missing_links(rect: Rect2) -> Array[Vector3i]:
+	var missing: Array[Vector3i] = []
+	var x0 := floori((rect.position.x - CELL * 1.6) / CELL)
+	var x1 := floori((rect.end.x + CELL * 0.6) / CELL)
+	var z0 := floori((rect.position.y - CELL * 1.6) / CELL)
+	var z1 := floori((rect.end.y + CELL * 0.6) / CELL)
+	_mutex.lock()
+	for cz in range(z0, z1 + 1):
+		for cx in range(x0, x1 + 1):
+			for dir in 2:
+				var key := Vector3i(cx, cz, dir)
+				if not _links.has(key):
+					missing.append(key)
+	_mutex.unlock()
+	return missing
+
+
+func lay_link(key: Vector3i) -> void:
+	_road(Vector2i(key.x, key.y), key.z)
+
+
+## Roads already laid out that pass through `rect`. Never computes new ones,
+## so it is cheap enough to call every frame (the map uses this).
+func known_roads_in(rect: Rect2) -> Array[PackedVector3Array]:
+	var result: Array[PackedVector3Array] = []
+	_mutex.lock()
+	for road in _links.values():
+		if road.points.size() > 1 and road.rect.intersects(rect):
+			result.append(road.points)
+	_mutex.unlock()
+	return result
+
+
+## Distance to the nearest road centre line and that road's height there,
+## as Vector2(distance, height). Distance is INF if no road is within `reach`.
+func query(x: float, z: float, reach: float) -> Vector2:
+	var best := Vector2(INF, 0.0)
+	for points in roads_near(Rect2(x - reach, z - reach, reach * 2.0, reach * 2.0)):
+		for i in points.size() - 1:
+			var candidate := closest_on(points, i, x, z)
+			if candidate.x < best.x:
+				best = candidate
+	if best.x > reach:
+		return Vector2(INF, 0.0)
+	return best
+
+
+## How much a point this far from a road takes the road's height (0..1).
+## `cut` is how far the road sits above (+) or below (-) the natural ground:
+## shallow cuts blend back quickly, deep ones get long, gentle banks.
+static func blend_weight(distance: float, cut: float) -> float:
+	var width := clampf(absf(cut) * 1.6, 3.0, SHOULDER - FLAT_EDGE)
+	return 1.0 - smoothstep(FLAT_EDGE, FLAT_EDGE + width, distance)
+
+
+## Ground height near a road, given the untouched height there and the nearest
+## road (distance, road height) as returned by query() or Field.nearest().
+static func shaped_height(natural: float, road: Vector2) -> float:
+	if road.x == INF:
+		return natural
+	return lerpf(natural, road.y, blend_weight(road.x, road.y - natural))
+
+
+## Closest point on road segment i (between point i and i + 1) to (x, z),
+## as Vector2(distance, road height there).
+static func closest_on(points: PackedVector3Array, i: int, x: float, z: float) -> Vector2:
+	var a := points[i]
+	var b := points[i + 1]
+	var ab := Vector2(b.x - a.x, b.z - a.z)
+	var ap := Vector2(x - a.x, z - a.z)
+	var t := clampf(ap.dot(ab) / maxf(ab.length_squared(), 1e-6), 0.0, 1.0)
+	return Vector2((ap - ab * t).length(), lerpf(a.y, b.y, t))
+
+
+func dirt_color(weights: PackedFloat32Array) -> Color:
+	var color := Color(0.0, 0.0, 0.0)
+	for i in WorldGen.BIOME_COUNT:
+		color += DIRT[i] * weights[i]
+	color.a = 1.0
+	return color
+
+
+## Fast nearest-road lookups for one chunk: road segments are sorted into
+## small buckets so each lookup only checks the few segments close by.
+class Field:
+	const BUCKET := 8.0
+	var lines: Array[PackedVector3Array]
+	var buckets := {}
+
+	func _init(road_lines: Array[PackedVector3Array]) -> void:
+		lines = road_lines
+		for li in lines.size():
+			var points := lines[li]
+			for i in points.size() - 1:
+				var mid := (points[i] + points[i + 1]) * 0.5
+				var key := Vector2i(floori(mid.x / BUCKET), floori(mid.z / BUCKET))
+				buckets.get_or_add(key, []).append(Vector2i(li, i))
+
+	func is_empty() -> bool:
+		return lines.is_empty()
+
+	## Same answer as RoadNetwork.query(), for points inside this chunk.
+	func nearest(x: float, z: float, reach: float) -> Vector2:
+		var best := Vector2(INF, 0.0)
+		if lines.is_empty():
+			return best
+		var r := ceili((reach + RoadNetwork.STEP) / BUCKET)
+		var cx := floori(x / BUCKET)
+		var cz := floori(z / BUCKET)
+		for dz in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				var list = buckets.get(Vector2i(cx + dx, cz + dz))
+				if list == null:
+					continue
+				for id in list:
+					var candidate := RoadNetwork.closest_on(lines[id.x], id.y, x, z)
+					if candidate.x < best.x:
+						best = candidate
+		return best
+
+
+func _road(cell: Vector2i, dir: int) -> Dictionary:
+	var key := Vector3i(cell.x, cell.y, dir)
+	_mutex.lock()
+	var known = _links.get(key)
+	_mutex.unlock()
+	if known != null:
+		return known
+
+	var points := PackedVector3Array()
+	if _hash01(cell, 3 + dir) < LINK_CHANCE[dir]:
+		var other := cell + (Vector2i(1, 0) if dir == 0 else Vector2i(0, 1))
+		points = _lay_road(junction(cell), junction(other), key)
+	var road := {"points": points, "rect": _bounds(points)}
+	# Two threads may lay out the same road at once; they get identical results.
+	_mutex.lock()
+	_links[key] = road
+	_mutex.unlock()
+	return road
+
+
+func _lay_road(a: Vector2, b: Vector2, key: Vector3i) -> PackedVector3Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(Vector4i(key.x, key.y, key.z, gen.world_seed))
+	var route := PackedVector2Array([a])
+	_bend(a, b, rng, route)
+	route = _smooth(route, 3)
+	var points := _resample(route)
+	_settle_heights(points)
+	return points
+
+
+## Splits a->b at the midpoint that gives the gentlest climb, then repeats on
+## each half. Appends the route after `a`, ending with `b`.
+func _bend(a: Vector2, b: Vector2, rng: RandomNumberGenerator, route: PackedVector2Array) -> void:
+	var length := a.distance_to(b)
+	if length < 35.0:
+		route.append(b)
+		return
+	var mid := (a + b) * 0.5
+	var across := (b - a).orthogonal().normalized()
+	var spread := length * 0.4
+	var best := mid
+	var best_cost := INF
+	for i in 11:
+		var offset := lerpf(-spread, spread, i / 10.0) + rng.randf_range(-0.04, 0.04) * length
+		var candidate := mid + across * offset
+		# A little randomness keeps flat-ground roads meandering naturally.
+		var cost := (_effort(a, candidate) + _effort(candidate, b)) * (1.0 + rng.randf() * 0.08)
+		if cost < best_cost:
+			best_cost = cost
+			best = candidate
+	_bend(a, best, rng, route)
+	_bend(best, b, rng, route)
+
+
+## How hard a stretch is to drive: its length, made costlier by steep grades.
+func _effort(p: Vector2, q: Vector2) -> float:
+	var samples := clampi(ceili(p.distance_to(q) / 12.0), 3, 8)
+	var cost := 0.0
+	var prev := p
+	var prev_h := gen.height_at(p.x, p.y)
+	for i in range(1, samples + 1):
+		var s := p.lerp(q, float(i) / samples)
+		var h := gen.height_at(s.x, s.y)
+		var ds := maxf(prev.distance_to(s), 0.01)
+		var grade := (h - prev_h) / ds
+		cost += ds * (1.0 + 60.0 * grade * grade)
+		prev = s
+		prev_h = h
+	return cost
+
+
+## Chaikin corner cutting: rounds the bends while keeping both ends in place.
+func _smooth(route: PackedVector2Array, iterations: int) -> PackedVector2Array:
+	for k in iterations:
+		var out := PackedVector2Array([route[0]])
+		for i in route.size() - 1:
+			out.append(route[i].lerp(route[i + 1], 0.25))
+			out.append(route[i].lerp(route[i + 1], 0.75))
+		out.append(route[route.size() - 1])
+		route = out
+	return route
+
+
+## Evenly spaced points every STEP metres, ending exactly on the junction.
+func _resample(route: PackedVector2Array) -> PackedVector3Array:
+	var points := PackedVector3Array([Vector3(route[0].x, 0.0, route[0].y)])
+	var need := STEP
+	for i in route.size() - 1:
+		var p := route[i]
+		var q := route[i + 1]
+		var seg := p.distance_to(q)
+		var along := 0.0
+		while seg - along >= need:
+			along += need
+			var s := p.lerp(q, along / seg)
+			points.append(Vector3(s.x, 0.0, s.y))
+			need = STEP
+		need -= seg - along
+	var end := route[route.size() - 1]
+	if Vector2(points[points.size() - 1].x, points[points.size() - 1].z).distance_to(end) < STEP * 0.5:
+		points.remove_at(points.size() - 1)
+	points.append(Vector3(end.x, 0.0, end.y))
+	return points
+
+
+## Road height: the terrain averaged along the road, pinned at both junctions
+## to a height every road meeting there agrees on, then kept below MAX_GRADE.
+func _settle_heights(points: PackedVector3Array) -> void:
+	var n := points.size()
+	var natural := PackedFloat32Array()
+	natural.resize(n)
+	for i in n:
+		natural[i] = gen.height_at(points[i].x, points[i].z)
+	var start_height := _junction_height(points[0])
+	var end_height := _junction_height(points[n - 1])
+	var heights := _moving_average(natural, SMOOTH_RADIUS)
+	for i in n:
+		var from_end := mini(i, n - 1 - i) * STEP
+		var pin := 1.0 - smoothstep(0.0, SMOOTH_RADIUS * STEP, from_end)
+		heights[i] = lerpf(heights[i], start_height if i < n / 2 else end_height, pin)
+	heights[0] = start_height
+	heights[n - 1] = end_height
+	# Limit the grade both ways (cutting into hills and filling dips where the
+	# land is too steep), then round off the kinks that leaves.
+	_limit_grade(heights)
+	heights = _moving_average(heights, 4)
+	heights[0] = start_height
+	heights[n - 1] = end_height
+	_limit_grade(heights)
+	for i in n:
+		points[i].y = heights[i]
+
+
+## Clamps every step to MAX_GRADE, working in from both (fixed) ends.
+func _limit_grade(heights: PackedFloat32Array) -> void:
+	var n := heights.size()
+	var rise := MAX_GRADE * STEP
+	for i in range(1, n - 1):
+		heights[i] = clampf(heights[i], heights[i - 1] - rise, heights[i - 1] + rise)
+	for i in range(n - 2, 0, -1):
+		heights[i] = clampf(heights[i], heights[i + 1] - rise, heights[i + 1] + rise)
+
+
+## The ground at a junction, averaged over a small area so a junction on a
+## bumpy slope still gets a sensible height. Depends only on the position.
+func _junction_height(p: Vector3) -> float:
+	var sum := 0.0
+	for dz in range(-2, 3):
+		for dx in range(-2, 3):
+			sum += gen.height_at(p.x + dx * 8.0, p.z + dz * 8.0)
+	return sum / 25.0
+
+
+func _moving_average(values: PackedFloat32Array, radius: int) -> PackedFloat32Array:
+	var n := values.size()
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in n:
+		var lo := maxi(0, i - radius)
+		var hi := mini(n - 1, i + radius)
+		var sum := 0.0
+		for j in range(lo, hi + 1):
+			sum += values[j]
+		out[i] = sum / (hi - lo + 1)
+	return out
+
+
+func _bounds(points: PackedVector3Array) -> Rect2:
+	if points.is_empty():
+		return Rect2()
+	var rect := Rect2(points[0].x, points[0].z, 0.0, 0.0)
+	for p in points:
+		rect = rect.expand(Vector2(p.x, p.z))
+	return rect.grow(SHOULDER + 2.0)
+
+
+func _hash01(cell: Vector2i, salt: int) -> float:
+	return float(absi(hash(Vector4i(cell.x, cell.y, salt, gen.world_seed))) % 100000) / 100000.0

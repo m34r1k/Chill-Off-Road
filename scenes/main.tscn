@@ -1,13 +1,18 @@
 [gd_scene format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
-[ext_resource type="Script" path="res://scripts/test_terrain.gd" id="2_terrain"]
+[ext_resource type="Script" path="res://scripts/world.gd" id="2_world"]
 [ext_resource type="PackedScene" path="res://scenes/car.tscn" id="3_car"]
 [ext_resource type="Script" path="res://scripts/orbit_camera.gd" id="4_camera"]
 [ext_resource type="Script" path="res://scripts/debug_hud.gd" id="5_hud"]
 [ext_resource type="Shader" path="res://shaders/sky.gdshader" id="6_sky"]
 [ext_resource type="Script" path="res://scripts/atmosphere.gd" id="7_atmosphere"]
 [ext_resource type="Script" path="res://scripts/settings_menu.gd" id="8_menu"]
+[ext_resource type="Script" path="res://scripts/map_view.gd" id="9_map"]
+[ext_resource type="Script" path="res://scripts/terrain_fx.gd" id="10_fx"]
+[ext_resource type="Script" path="res://scripts/vegetation.gd" id="11_veg"]
+[ext_resource type="Script" path="res://scripts/car_damage.gd" id="12_damage"]
+[ext_resource type="Script" path="res://scripts/terrain_deform.gd" id="13_deform"]
 
 [sub_resource type="ShaderMaterial" id="SkyMat"]
 shader = ExtResource("6_sky")
@@ -24,10 +29,15 @@ ambient_light_source = 3
 ambient_light_sky_contribution = 0.8
 reflected_light_source = 2
 tonemap_mode = 3
-ssao_enabled = true
 glow_enabled = true
+glow_intensity = 0.6
+glow_hdr_threshold = 1.1
 fog_enabled = true
-fog_density = 0.0015
+fog_mode = 1
+fog_density = 1.0
+fog_depth_begin = 45.0
+fog_depth_end = 350.0
+fog_depth_curve = 1.6
 fog_sun_scatter = 0.2
 fog_aerial_perspective = 0.6
 fog_height = 4.0
@@ -53,8 +63,9 @@ shadow_enabled = true
 directional_shadow_max_distance = 120.0
 visible = false
 
-[node name="TestTerrain" type="StaticBody3D" parent="."]
-script = ExtResource("2_terrain")
+[node name="World" type="Node3D" parent="."]
+script = ExtResource("2_world")
+target_path = NodePath("../Car")
 
 [node name="Car" parent="." instance=ExtResource("3_car")]
 
@@ -82,7 +93,38 @@ car_path = NodePath("../Car")
 [node name="HUD" type="CanvasLayer" parent="."]
 script = ExtResource("5_hud")
 car_path = NodePath("../Car")
+world_path = NodePath("../World")
+atmosphere_path = NodePath("../Atmosphere")
 
 [node name="Menu" type="CanvasLayer" parent="."]
 script = ExtResource("8_menu")
 atmosphere_path = NodePath("../Atmosphere")
+
+[node name="Map" type="CanvasLayer" parent="."]
+script = ExtResource("9_map")
+world_path = NodePath("../World")
+car_path = NodePath("../Car")
+
+[node name="TerrainFX" type="Node3D" parent="."]
+script = ExtResource("10_fx")
+car_path = NodePath("../Car")
+world_path = NodePath("../World")
+atmosphere_path = NodePath("../Atmosphere")
+
+[node name="TerrainDeform" type="Node3D" parent="."]
+script = ExtResource("13_deform")
+car_path = NodePath("../Car")
+world_path = NodePath("../World")
+terrain_fx_path = NodePath("../TerrainFX")
+
+[node name="Vegetation" type="Node3D" parent="."]
+script = ExtResource("11_veg")
+world_path = NodePath("../World")
+car_path = NodePath("../Car")
+
+[node name="Damage" type="Node3D" parent="."]
+script = ExtResource("12_damage")
+car_path = NodePath("../Car")
+world_path = NodePath("../World")
+vegetation_path = NodePath("../Vegetation")
+camera_path = NodePath("../CameraRig/SpringArm3D/Camera3D")
