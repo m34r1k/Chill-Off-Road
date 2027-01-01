@@ -1,0 +1,11 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://shaders/tire.gdshader" id="1_efw1i"]
+
+[resource]
+render_priority = 0
+shader = ExtResource("1_efw1i")
+shader_parameter/albedo = Color(0.11, 0.11, 0.11, 1)
+shader_parameter/roughness = null
+shader_parameter/radius = null
+shader_parameter/bulge = 0.85

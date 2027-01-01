@@ -22,7 +22,7 @@ const METERS_PER_MILE := 1609.344
 const DEFAULTS := {
 	"general": {
 		"speed_unit": 0, "distance_unit": 0, "clock": 0,
-		"fov": 65.0, "camera_shake": 1.0,
+		"fov": 65.0, "camera_shake": 1.0, "volume": 0.8, "engine_volume": 1.0,
 		"fullscreen": false, "vsync": true, "frame_limit": 0,
 	},
 	"interface": {
@@ -31,10 +31,23 @@ const DEFAULTS := {
 		# the place is free, where it sits (0..1 across and down the screen).
 		"minimap_on": true, "minimap_size": 1.0, "minimap_place": 7, "minimap_at": Vector2(1.0, 1.0),
 		"minimap_zoom": 1, "minimap_turns": true,
-		"speedo_on": true, "speedo_size": 1.0, "speedo_place": 7, "speedo_at": Vector2(1.0, 1.0),
+		# Ticks for speed and engine speed round the same circle, and the numbers on it.
+		"speedo_on": true, "speedo_number": true,
 		"info_on": false, "info_size": 1.0, "info_place": 2, "info_at": Vector2(1.0, 0.0),
 		"info_time": true, "info_heading": true, "info_height": true,
 		"info_biome": true, "info_ground": false, "info_driven": false,
+	},
+	# The car itself. Lists of names and colours are in CarStyle.
+	"tuning": {
+		"tire_pressure": 28.0,   # psi
+		"tire": 0, "tire_marks": 0, "rim": 0, "rim_color": 0,
+		"paint": 0, "finish": 0, "roof_color": 0, "decal": 0, "decal_color": 0, "tint": 0,
+		"ride_height": 0.0,      # m above standard
+		"roof": 1, "front": 0, "lamp_color": 0,
+		# What's under the hood and the floor. Lists are in Drivetrain and CarStyle.
+		"engine": 2, "intake": false, "exhaust": 0, "boost": 0, "engine_tune": 0, "flywheel": false,
+		"gearbox": 1, "gearing": 1.0, "low_range": 0, "shift_style": 1, "skid_plates": 0,
+		"spare_wheel": true, "snorkel": false, "ladder": false, "mud_flaps": false,
 	},
 	"controls": {
 		"mouse_speed": 1.0, "stick_speed": 1.0, "invert_look": false, "recenter": true,
@@ -143,6 +156,23 @@ static func height_text(meters: float) -> String:
 ## Small depths: ruts, mud and snow.
 static func depth_text(meters: float) -> String:
 	return "%.0f in" % (meters / METERS_PER_FOOT * 12.0) if imperial() else "%.0f cm" % (meters * 100.0)
+
+
+## Tire pressure: bar with metric units, psi with imperial ones.
+static func pressure_text(psi: float) -> String:
+	return "%.0f psi" % psi if imperial() else "%.1f bar" % (psi * 0.0689476)
+
+
+static func torque_text(newton_meters: float) -> String:
+	return "%.0f lb-ft" % (newton_meters * 0.737562) if imperial() else "%.0f Nm" % newton_meters
+
+
+static func power_text(watts: float) -> String:
+	return "%.0f hp" % (watts / 745.7) if imperial() else "%.0f hp (%.0f kW)" % [watts / 745.7, watts / 1000.0]
+
+
+static func weight_text(kilos: float) -> String:
+	return "%.0f lb" % (kilos * 2.20462) if imperial() else "%.0f kg" % kilos
 
 
 static func clock_text(hour: float) -> String:

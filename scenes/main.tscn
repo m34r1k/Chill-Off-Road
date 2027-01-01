@@ -101,6 +101,7 @@ map_path = NodePath("../Map")
 script = ExtResource("8_menu")
 atmosphere_path = NodePath("../Atmosphere")
 hud_path = NodePath("../HUD")
+camera_path = NodePath("../CameraRig")
 
 [node name="Map" type="CanvasLayer" parent="."]
 script = ExtResource("9_map")
@@ -129,4 +130,4 @@ script = ExtResource("12_damage")
 car_path = NodePath("../Car")
 world_path = NodePath("../World")
 vegetation_path = NodePath("../Vegetation")
-camera_path = NodePath("../CameraRig/SpringArm3D/Camera3D")
+camera_path = NodePath("../CameraRig")

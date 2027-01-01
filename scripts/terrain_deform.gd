@@ -34,7 +34,7 @@ const MAX_STRIPS := 400          ## Oldest ruts disappear past this (~1 km of dr
 const DRAW_DISTANCE := 150.0
 ## Across a rut, from one side to the other (m): outer edge, berm crest,
 ## floor edge, floor edge, berm crest, outer edge. The floor is a little wider
-## than the 0.34 m tyre.
+## than the 0.34 m tyre, and wider still under one with little air in it.
 const PROFILE := [-0.33, -0.2, -0.15, 0.15, 0.2, 0.33]
 const RAISED := [0.0, 1.0, 0.0, 0.0, 1.0, 0.0]
 ## Colour of each of the five bands across: slope, wall, floor, wall, slope.
@@ -55,6 +55,7 @@ class Section:
 	var centre := Vector3.ZERO          # True world position under the tyre.
 	var side := Vector3.RIGHT           # Across the rut, flat.
 	var ground := PackedFloat32Array()  # Ground height at each PROFILE point.
+	var spread := 1.0                   # How much wider than PROFILE it is.
 	var berm := 0.0
 	var colors := []                    # [slope, wall, floor]; alpha = wetness.
 
@@ -144,11 +145,12 @@ func _section(at: Vector3, side: Vector3, surface: int, berm: float, wheel_index
 	s.centre = at + _world.origin_offset
 	s.side = side
 	s.berm = berm
+	s.spread = _car.wheels[wheel_index].spread()
 	# On a dirt track the rut is pressed into the track's ribbon, which sits a
 	# few centimetres above the terrain.
 	var lift := _world.road_lift_local(at)
 	for u: float in PROFILE:
-		s.ground.append(_world.ground_height_local(at + side * u) + lift)
+		s.ground.append(_world.ground_height_local(at + side * u * s.spread) + lift)
 	s.colors = _colors(surface, _fx.color_under(wheel_index))
 	return s
 
@@ -262,7 +264,7 @@ func _rebuild(rut: Rut) -> void:
 func _row(s: Section, origin: Vector3) -> PackedVector3Array:
 	var row := PackedVector3Array()
 	for j in PROFILE.size():
-		var u: float = PROFILE[j]
+		var u: float = PROFILE[j] * s.spread
 		row.append(Vector3(s.centre.x + s.side.x * u - origin.x, s.ground[j] + RAISED[j] * s.berm, s.centre.z + s.side.z * u - origin.z))
 	return row
 

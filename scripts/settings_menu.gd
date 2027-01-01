@@ -1,26 +1,32 @@
 class_name SettingsMenu
 extends CanvasLayer
-## The Esc / Start menu: a side panel with a tab for the sky, general settings,
-## what's on screen, the controls, and debug numbers. Works with mouse, keyboard
+## The Esc / Start menu: a side panel with a tab for the sky, the car, general
+## settings, what's on screen, the controls, and debug numbers. Works with mouse, keyboard
 ## or controller (Q / E or LB / RB switch tabs). The world pauses behind it, but
 ## the sky and the on-screen pieces keep updating so every change shows at once.
 
 @export var atmosphere_path: NodePath
 @export var hud_path: NodePath
+@export var camera_path: NodePath
 
-const TABS := ["Sky", "General", "Interface", "Controls", "Debug"]
+const TABS := ["Sky", "Tuning", "General", "Interface", "Controls", "Debug"]
+const TUNING_PAGES := ["Engine", "Gearbox", "Wheels", "Body", "Paint"]
 const PANEL_WIDTH := 600.0
 const CONTROL_WIDTH := 290.0
 const ACCENT := MapView.ACCENT
 const TEXT := Color(0.95, 0.94, 0.9)
+const MARGIN := 28.0        ## Between the panel and the edges of the screen.
 
 const BINDINGS := [
 	["Drive, brake and reverse", "W / S", "RT / LT"],
 	["Steer", "A / D", "Left stick"],
 	["Handbrake", "Space", "A"],
+	["Shift up and down (manual)", "E / Q", "RB / LB"],
+	["Low range (when nearly stopped)", "F", "X"],
 	["Reset car", "R", "Y"],
 	["Look around", "Mouse", "Right stick"],
 	["Zoom", "Mouse wheel", "D-pad"],
+	["Turn the car (Tuning tab)", "Drag it", "Right stick"],
 	["Map and fast travel", "M", "Back"],
 	["Menu", "Esc", "Start"],
 	["Switch tab", "Q / E", "LB / RB"],
@@ -28,6 +34,7 @@ const BINDINGS := [
 
 var _atmosphere: Atmosphere
 var _hud: Hud
+var _camera: OrbitCamera
 var _panel: PanelContainer
 var _scroll: ScrollContainer
 var _tab_buttons: Array[Button] = []
@@ -37,6 +44,10 @@ var _time_label: Label
 var _time_slider: HSlider
 var _debug_grid: GridContainer
 var _quit: Button
+var _tuning_page := 0
+var _bench := Drivetrain.new()       # A copy of the engine and gearbox to take figures from.
+var _graph: Control
+var _notes: Array[Callable] = []     # Each puts one line of explanation in step.
 var _refresh: Array[Callable] = []   # Each puts one control in step with its setting.
 
 
@@ -45,9 +56,11 @@ func _ready() -> void:
 	layer = 10
 	_atmosphere = get_node(atmosphere_path)
 	_hud = get_node(hud_path)
+	_camera = get_node(camera_path)
 	_hud.arranging_finished.connect(_on_arranged)
 	_build()
 	_panel.visible = false
+	add_to_group("settings")
 
 
 func is_open() -> bool:
@@ -89,6 +102,7 @@ func toggle() -> void:
 		_sync()
 		_show_tab(_tab)
 	else:
+		_show_car(false)
 		_save()
 
 
@@ -100,6 +114,7 @@ func _save() -> void:
 func _sync() -> void:
 	for refresh in _refresh:
 		refresh.call()
+	apply_settings()
 	_quit.text = "Quit game"
 
 
@@ -111,9 +126,21 @@ func _show_tab(index: int) -> void:
 	_scroll.scroll_vertical = 0
 	if TABS[index] == "Debug":
 		_update_debug()
+	_show_car(TABS[index] == "Tuning")
 	var first := _first_control(_pages[index])
 	if first:
 		first.grab_focus()
+	# Focusing can scroll a tab that hasn't been laid out yet, so go back to the top.
+	await get_tree().process_frame
+	_scroll.scroll_vertical = 0
+
+
+## While the car is being tuned, the camera shows it in the space beside the
+## panel and the rest of the screen is cleared.
+func _show_car(on: bool) -> void:
+	_hud.visible = not on
+	var taken := (MARGIN + PANEL_WIDTH) / get_viewport().get_visible_rect().size.x
+	_camera.show_car(on, clampf(taken, 0.0, 0.75), _atmosphere.darkness())
 
 
 func _first_control(node: Node) -> Control:
@@ -172,10 +199,10 @@ func _build() -> void:
 	_panel.theme = _make_theme()
 	add_child(_panel)
 	_panel.set_anchors_preset(Control.PRESET_LEFT_WIDE)
-	_panel.offset_left = 28.0
-	_panel.offset_top = 28.0
-	_panel.offset_bottom = -28.0
-	_panel.offset_right = 28.0 + PANEL_WIDTH
+	_panel.offset_left = MARGIN
+	_panel.offset_top = MARGIN
+	_panel.offset_bottom = -MARGIN
+	_panel.offset_right = MARGIN + PANEL_WIDTH
 
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 16)
@@ -213,10 +240,11 @@ func _build() -> void:
 		inset.add_child(page)
 		_pages.append(page)
 	_build_sky(_pages[0])
-	_build_general(_pages[1])
-	_build_interface(_pages[2])
-	_build_controls(_pages[3])
-	_build_debug(_pages[4])
+	_build_tuning(_pages[1])
+	_build_general(_pages[2])
+	_build_interface(_pages[3])
+	_build_controls(_pages[4])
+	_build_debug(_pages[5])
 
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 8)
@@ -260,6 +288,168 @@ func _build_sky(page: VBoxContainer) -> void:
 			func(amount: float) -> void: _atmosphere.cloud_coverage = amount)
 
 
+## Short pages of their own, so nothing needs much scrolling.
+func _build_tuning(page: VBoxContainer) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	page.add_child(row)
+	var parts: Array[VBoxContainer] = []
+	for i in TUNING_PAGES.size():
+		var part := VBoxContainer.new()
+		part.add_theme_constant_override("separation", 10)
+		page.add_child(part)
+		parts.append(part)
+	var buttons := _option_buttons(row, TUNING_PAGES.size(), func() -> int: return _tuning_page, func(i: int) -> void:
+		_tuning_page = i
+		for k in parts.size():
+			parts[k].visible = k == i
+		_scroll.scroll_vertical = 0)
+	for i in buttons.size():
+		buttons[i].text = TUNING_PAGES[i]
+		parts[i].visible = i == _tuning_page
+	_build_engine(parts[0])
+	_build_gearbox(parts[1])
+	_build_wheels(parts[2])
+	_build_body(parts[3])
+	_build_paint(parts[4])
+	_reset_button(page, "tuning", "Reset all tuning")
+
+
+func _build_engine(page: VBoxContainer) -> void:
+	_stepper(page, "Engine", "engine", Drivetrain.ENGINES.map(func(e: Dictionary) -> String: return e.name))
+	_note(page, 1, func() -> String: return _bench.engine.about)
+	_graph = Control.new()
+	_graph.custom_minimum_size.y = 168.0
+	_graph.draw.connect(_draw_graph)
+	page.add_child(_graph)
+	_note(page, 2, _performance_text)
+	_stepper(page, "Boost", "boost", Drivetrain.BOOSTS)
+	_choices(page, "Exhaust", "exhaust", Drivetrain.EXHAUSTS)
+	_stepper(page, "Tuned for", "engine_tune", ["All-round", "Low revs", "High revs"])
+	var extras := _toggle_grid(page)
+	_toggle(extras, "Free-flow intake", "intake")
+	_toggle(extras, "Light flywheel", "flywheel")
+
+
+func _build_gearbox(page: VBoxContainer) -> void:
+	_stepper(page, "Gearbox", "gearbox", Drivetrain.GEARBOXES.map(func(box: Dictionary) -> String: return box.name))
+	_note(page, 1, func() -> String:
+		return "Shifts by itself." if _bench.automatic else "You shift: E / RB goes up, Q / LB goes down. The clutch is automatic.")
+	_slider(page, "Gearing", "gearing", Drivetrain.MIN_GEARING, Drivetrain.MAX_GEARING, 0.05, func(amount: float) -> String:
+		return "Standard" if absf(amount - 1.0) < 0.02 else ("Short" if amount > 1.0 else "Long") + " %d%%" % roundi(absf(amount - 1.0) * 100.0))
+	_note(page, 2, func() -> String: return "Short gears pull harder, long gears go faster and rev lower.\n" + _performance_text().get_slice("\n", 1))
+	_choices(page, "Shifts", "shift_style", Drivetrain.SHIFT_STYLES)
+	_note(page, 1, func() -> String: return "How far an automatic revs before it shifts up." if _bench.automatic else "Only matters with an automatic.")
+	_choices(page, "Low range", "low_range", Drivetrain.LOW_RANGES.map(func(option: Array) -> String: return option[0]))
+	_note(page, 2, func() -> String: return "%.1f times the pull, at walking pace. Put it in or out with F / X when you've nearly stopped." % _bench.low_ratio)
+
+
+func _build_wheels(page: VBoxContainer) -> void:
+	_slider(page, "Tire pressure", "tire_pressure", Wheel.PRESSURE_LOW, Wheel.PRESSURE_HIGH, 1.0, Settings.pressure_text)
+	_note(page, 2, func() -> String: return _pressure_effect(Settings.read("tire_pressure")))
+	_stepper(page, "Tires", "tire", CarStyle.names(CarStyle.TIRES))
+	_choices(page, "Sidewall", "tire_marks", CarStyle.TIRE_MARKS)
+	_stepper(page, "Rims", "rim", CarStyle.names(CarStyle.RIMS))
+	_swatches(page, "Rim color", "rim_color", CarStyle.RIM_COLORS)
+
+
+func _build_body(page: VBoxContainer) -> void:
+	_slider(page, "Ride height", "ride_height", CarStyle.MIN_RIDE, CarStyle.MAX_RIDE, 0.01, func(rise: float) -> String:
+		return "Standard" if absf(rise) < 0.005 else ("+" if rise > 0.0 else "-") + Settings.depth_text(absf(rise)))
+	_stepper(page, "Skid plates", "skid_plates", CarStyle.names(CarStyle.SKID_PLATES))
+	_note(page, 2, func() -> String:
+		var plates: int = Settings.read("skid_plates")
+		if plates == 0:
+			return "Nothing between the rocks and the engine and gearbox."
+		return "Takes most of the blow when a rock hits the %s from below. Adds %s." % ["engine" if plates == 1 else "engine or gearbox", Settings.weight_text(CarStyle.skid_plate_mass())])
+	_stepper(page, "Roof", "roof", CarStyle.names(CarStyle.ROOFS))
+	_stepper(page, "Front", "front", CarStyle.names(CarStyle.FRONTS))
+	_choices(page, "Headlights", "lamp_color", CarStyle.names(CarStyle.LAMP_COLORS))
+	var extras := _toggle_grid(page)
+	for extra in [["Spare wheel", "spare_wheel"], ["Rear ladder", "ladder"], ["Snorkel", "snorkel"], ["Mud flaps", "mud_flaps"]]:
+		_toggle(extras, extra[0], extra[1])
+
+
+func _build_paint(page: VBoxContainer) -> void:
+	_swatches(page, "Body color", "paint", CarStyle.PAINTS)
+	_stepper(page, "Finish", "finish", CarStyle.names(CarStyle.FINISHES))
+	_swatches(page, "Roof color", "roof_color", CarStyle.ROOF_COLORS)
+	_stepper(page, "Decal", "decal", CarStyle.names(CarStyle.DECALS))
+	_swatches(page, "Decal color", "decal_color", CarStyle.DECAL_COLORS)
+	_stepper(page, "Window tint", "tint", CarStyle.names(CarStyle.TINTS))
+
+
+## Called whenever the player changes a setting.
+func apply_settings() -> void:
+	_bench.fit()
+	for note in _notes:
+		note.call()
+	if _graph:
+		_graph.queue_redraw()
+
+
+## A smaller line or two under a control, kept in step with the settings. It
+## always takes up the same room, so nothing below it moves.
+func _note(page: Control, lines: int, words: Callable) -> void:
+	var label := Label.new()
+	label.add_theme_font_size_override("font_size", 15)
+	label.add_theme_color_override("font_color", Color(TEXT, 0.62))
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.custom_minimum_size.y = 23.0 * lines
+	page.add_child(label)
+	_notes.append(func() -> void: label.text = words.call())
+
+
+func _performance_text() -> String:
+	var car := get_tree().get_first_node_in_group("car") as Car
+	if car == null or car.wheels.is_empty():
+		return ""
+	var power := _bench.best_power()
+	var mph: bool = Settings.SPEED_UNITS[Settings.read("speed_unit")] == "mph"
+	var run := _bench.performance(car, 60.0 / 2.236936 if mph else 100.0 / 3.6)
+	return "%s at %.0f rpm,  %s at %.0f rpm\nTop speed about %s,  0 to %s" % [Settings.power_text(power[0]), power[1],
+			Settings.torque_text(_bench.peak_torque), _bench.best_torque_rpm(), Settings.speed_text(run[0]),
+			("60 mph" if mph else "100 km/h") + (" in %.1f s" % run[1] if run[1] < INF else " never")]
+
+
+## The engine on the test bench: torque and power against engine speed.
+func _draw_graph() -> void:
+	var c := _graph
+	var font := ThemeDB.fallback_font
+	var area := Rect2(0.0, 20.0, c.size.x, c.size.y - 42.0)
+	var from := 800.0
+	var to := 7000.0
+	c.draw_rect(area, Color(1, 1, 1, 0.045))
+	for rpm in range(1000, 7001, 1000):
+		var x := area.position.x + area.size.x * inverse_lerp(from, to, rpm)
+		c.draw_line(Vector2(x, area.position.y), Vector2(x, area.end.y), Color(1, 1, 1, 0.07), 1.0)
+		c.draw_string(font, Vector2(x - 20.0, area.end.y + 17.0), str(rpm / 1000), HORIZONTAL_ALIGNMENT_CENTER, 40, 13, Color(TEXT, 0.5))
+	# One scale for every engine and upgrade, so they can be compared.
+	var torque := PackedVector2Array()
+	var power := PackedVector2Array()
+	for rpm in range(int(from), int(_bench.redline) + 1, 50):
+		var x := area.position.x + area.size.x * inverse_lerp(from, to, rpm)
+		var pull := _bench.full_torque(rpm)
+		torque.append(Vector2(x, area.end.y - area.size.y * pull / 760.0))
+		power.append(Vector2(x, area.end.y - area.size.y * pull * rpm / Drivetrain.RPM / 460000.0))
+	c.draw_polyline(power, Color(TEXT, 0.8), 2.0, true)
+	c.draw_polyline(torque, ACCENT, 2.5, true)
+	c.draw_string(font, Vector2(2.0, 13.0), "Torque", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, ACCENT)
+	c.draw_string(font, Vector2(62.0, 13.0), "Power", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(TEXT, 0.8))
+	c.draw_string(font, Vector2(0.0, 13.0), "1000 rpm", HORIZONTAL_ALIGNMENT_RIGHT, c.size.x, 13, Color(TEXT, 0.5))
+
+
+## What a tire pressure does, in a line or two.
+func _pressure_effect(psi: float) -> String:
+	if psi <= 17.0:
+		return "Very soft: grips well and sinks in less, but rolls heavily on firm ground, and the car sits lower."
+	if psi < 25.0:
+		return "Soft: a little more grip and less sinking. Slower on firm ground."
+	if psi <= 31.0:
+		return "Standard: a bit of everything."
+	return "Hard: rolls easily on firm ground, but sinks deeper and slips sooner."
+
+
 func _build_general(page: VBoxContainer) -> void:
 	_section(page, "Units")
 	_choices(page, "Speed", "speed_unit", Settings.SPEED_UNITS)
@@ -268,6 +458,9 @@ func _build_general(page: VBoxContainer) -> void:
 	_section(page, "View")
 	_slider(page, "Field of view", "fov", 50.0, 90.0, 1.0, func(v: float) -> String: return "%d°" % v)
 	_slider(page, "Crash shake", "camera_shake", 0.0, 1.5, 0.1, _percent)
+	_section(page, "Sound")
+	_slider(page, "Volume", "volume", 0.0, 1.0, 0.05, _percent)
+	_slider(page, "Engine", "engine_volume", 0.0, 1.5, 0.05, _percent)
 	_section(page, "Display")
 	_toggle(page, "Full screen", "fullscreen")
 	_toggle(page, "VSync (no screen tearing)", "vsync")
@@ -283,24 +476,25 @@ func _build_interface(page: VBoxContainer) -> void:
 	arrange.pressed.connect(_arrange)
 	page.add_child(arrange)
 
-	_section(page, "Minimap")
-	_piece(page, "minimap")
-	_choices(page, "Zoom", "minimap_zoom", ["Close", "Normal", "Far"])
-	_toggle(page, "Turns with the car", "minimap_turns")
-	_section(page, "Speedometer")
-	_piece(page, "speedo")
+	_section(page, "Dial")
+	_toggle(page, "Map", "minimap_on")
+	_toggle(page, "Speed and RPM ticks", "speedo_on")
+	_toggle(page, "Speed number and gear", "speedo_number")
+	_place_and_size(page, "minimap")
+	_choices(page, "Map zoom", "minimap_zoom", ["Close", "Normal", "Far"])
+	_toggle(page, "Map turns with the car", "minimap_turns")
 	_section(page, "Info card")
-	_piece(page, "info")
-	var lines := GridContainer.new()
-	lines.columns = 2
-	lines.add_theme_constant_override("h_separation", 36)
-	lines.add_theme_constant_override("v_separation", 8)
-	page.add_child(lines)
+	_toggle(page, "Show", "info_on")
+	_place_and_size(page, "info")
+	var lines := _toggle_grid(page)
 	for line in [["Time", "info_time"], ["Heading", "info_heading"], ["Height", "info_height"],
 			["Biome", "info_biome"], ["Ground", "info_ground"], ["Distance driven", "info_driven"]]:
 		_toggle(lines, line[0], line[1])
 	_section(page, "Look")
-	_choices(page, "Colour", "accent", Settings.ACCENT_NAMES, true)
+	var accents := []
+	for i in Settings.ACCENTS.size():
+		accents.append([Settings.ACCENT_NAMES[i], Settings.ACCENTS[i]])
+	_swatches(page, "Color", "accent", accents)
 	_slider(page, "Opacity", "hud_opacity", 0.3, 1.0, 0.05, _percent)
 	_stepper(page, "Text and menu size", "ui_scale", Settings.UI_SCALES.map(_percent))
 	_toggle(page, "Show controls when starting", "controls_hint")
@@ -339,9 +533,8 @@ func _build_debug(page: VBoxContainer) -> void:
 	page.add_child(_debug_grid)
 
 
-## Show, size and place: the same for every on-screen piece.
-func _piece(page: Control, piece: String) -> void:
-	_toggle(page, "Show", piece + "_on")
+## The same for every on-screen piece.
+func _place_and_size(page: Control, piece: String) -> void:
 	_slider(page, "Size", piece + "_size", Hud.MIN_SIZE, Hud.MAX_SIZE, 0.05, _percent)
 	# "Free" comes from dragging a piece with Arrange on screen.
 	_stepper(page, "Place", piece + "_place", Hud.PLACES, Hud.FREE)
@@ -369,6 +562,16 @@ func _row(page: Control, text: String) -> HBoxContainer:
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(label)
 	return row
+
+
+## Two columns for short switches.
+func _toggle_grid(page: Control) -> GridContainer:
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 36)
+	grid.add_theme_constant_override("v_separation", 8)
+	page.add_child(grid)
+	return grid
 
 
 func _toggle(page: Control, text: String, key: String) -> void:
@@ -408,38 +611,75 @@ func _add_slider(page: Control, text: String, low: float, high: float, step: flo
 	return slider
 
 
-func _choices(page: Control, text: String, key: String, names: Array, swatches := false) -> void:
-	var buttons := _add_choices(page, text, names, Settings.read.bind(key), func(i: int) -> void: Settings.put(key, i))
-	if swatches:
-		for i in buttons.size():
-			buttons[i].tooltip_text = names[i]
-			buttons[i].text = ""
-			buttons[i].icon = _svg(22, 22, '<circle cx="11" cy="11" r="9" fill="#%s"/>' % Settings.ACCENTS[i].to_html(false))
-			buttons[i].icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+func _choices(page: Control, text: String, key: String, names: Array) -> void:
+	_add_choices(page, text, names, Settings.read.bind(key), func(i: int) -> void: Settings.put(key, i))
 
 
-func _add_choices(page: Control, text: String, names: Array, getter: Callable, setter: Callable) -> Array[Button]:
-	var row := _row(page, text)
+func _add_choices(page: Control, text: String, names: Array, getter: Callable, setter: Callable) -> void:
 	var options := HBoxContainer.new()
 	options.custom_minimum_size.x = CONTROL_WIDTH
 	options.add_theme_constant_override("separation", 6)
-	row.add_child(options)
+	_row(page, text).add_child(options)
+	for button in _option_buttons(options, names.size(), getter, setter):
+		button.text = names[button.get_index()]
+
+
+## Colors to pick from, each option as [name, color, ...], with the name of the
+## chosen one under the label. A null color means "the same as the body".
+func _swatches(page: Control, text: String, key: String, options: Array) -> void:
+	var row := _row(page, text)
+	var label := row.get_child(0) as Label
+	var chosen := Label.new()
+	chosen.add_theme_font_size_override("font_size", 14)
+	chosen.add_theme_color_override("font_color", Color(TEXT, 0.62))
+	var texts := VBoxContainer.new()
+	texts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	texts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	texts.add_theme_constant_override("separation", -2)
+	row.add_child(texts)
+	label.reparent(texts)
+	texts.add_child(chosen)
+	var grid := GridContainer.new()
+	grid.columns = mini(options.size(), 6)
+	grid.custom_minimum_size.x = CONTROL_WIDTH
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 6)
+	row.add_child(grid)
+	var show_name := func() -> void: chosen.text = options[clampi(Settings.read(key), 0, options.size() - 1)][0]
+	var buttons := _option_buttons(grid, options.size(), Settings.read.bind(key), func(i: int) -> void:
+		Settings.put(key, i)
+		show_name.call())
+	for i in buttons.size():
+		buttons[i].tooltip_text = options[i][0]
+		buttons[i].icon = _swatch(options[i][1])
+		buttons[i].icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_refresh.append(show_name)
+
+
+## Buttons of which one is always down.
+func _option_buttons(parent: Control, count: int, getter: Callable, setter: Callable) -> Array[Button]:
 	var group := ButtonGroup.new()
 	var buttons: Array[Button] = []
-	for i in names.size():
+	for i in count:
 		var button := Button.new()
-		button.text = names[i]
 		button.toggle_mode = true
 		button.button_group = group
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.pressed.connect(func() -> void: setter.call(i))
-		options.add_child(button)
+		parent.add_child(button)
 		buttons.append(button)
 	_refresh.append(func() -> void:
-		var chosen := clampi(getter.call(), 0, buttons.size() - 1)
-		for i in buttons.size():
+		var chosen := clampi(getter.call(), 0, count - 1)
+		for i in count:
 			buttons[i].set_pressed_no_signal(i == chosen))
 	return buttons
+
+
+## A dot of color with a thin light rim, so dark ones still show on the panel.
+func _swatch(color: Variant) -> Texture2D:
+	if color == null:
+		return _svg(22, 22, '<circle cx="11" cy="11" r="8.5" fill="none" stroke="#f2f0e6" stroke-opacity="0.7" stroke-width="1.5"/><path d="M5 17 L17 5" stroke="#f2f0e6" stroke-opacity="0.7" stroke-width="1.5"/>')
+	return _svg(22, 22, '<circle cx="11" cy="11" r="9" fill="#%s" stroke="#f2f0e6" stroke-opacity="0.3"/>' % (color as Color).to_html(false))
 
 
 ## For longer lists: one button that steps through them. Left and right (or a
@@ -474,9 +714,9 @@ func _stepper(page: Control, text: String, key: String, names: Array, steps := n
 	_refresh.append(show)
 
 
-func _reset_button(page: Control, tab: String) -> void:
+func _reset_button(page: Control, tab: String, text := "Reset this tab") -> void:
 	var button := Button.new()
-	button.text = "Reset this tab"
+	button.text = text
 	button.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	button.pressed.connect(func() -> void:
 		Settings.reset(tab)

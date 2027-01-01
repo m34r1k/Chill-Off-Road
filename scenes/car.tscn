@@ -4,11 +4,17 @@
 [ext_resource type="Script" path="res://scripts/wheel.gd" id="2_wheel"]
 [ext_resource type="ArrayMesh" path="res://models/suv_body.res" id="3_body"]
 [ext_resource type="ArrayMesh" path="res://models/suv_glass.res" id="4_glass"]
-[ext_resource type="ArrayMesh" path="res://models/suv_rack.res" id="5_rack"]
+[ext_resource type="ArrayMesh" path="res://models/extras/roof_rack.res" id="5_rack"]
 [ext_resource type="ArrayMesh" path="res://models/suv_headlight_l.res" id="6_light_l"]
 [ext_resource type="ArrayMesh" path="res://models/suv_headlight_r.res" id="7_light_r"]
 [ext_resource type="ArrayMesh" path="res://models/suv_taillights.res" id="8_tail"]
-[ext_resource type="ArrayMesh" path="res://models/suv_wheel.res" id="9_wheel"]
+[ext_resource type="ArrayMesh" path="res://models/wheels/tire_all_terrain.res" id="9_tire"]
+[ext_resource type="ArrayMesh" path="res://models/wheels/rim_trail.res" id="10_rim"]
+[ext_resource type="ArrayMesh" path="res://models/extras/snorkel.res" id="11_snorkel"]
+[ext_resource type="ArrayMesh" path="res://models/extras/ladder.res" id="12_ladder"]
+[ext_resource type="ArrayMesh" path="res://models/extras/mud_flaps.res" id="13_flaps"]
+[ext_resource type="Script" path="res://scripts/car_style.gd" id="14_style"]
+[ext_resource type="Script" path="res://scripts/engine_sound.gd" id="15_sound"]
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_body"]
 size = Vector3(1.7, 0.7, 3.9)
@@ -18,6 +24,7 @@ size = Vector3(1.5, 0.65, 1.9)
 
 [node name="Car" type="RigidBody3D" groups=["car"]]
 mass = 1500.0
+linear_damp_mode = 1
 angular_damp = 0.5
 script = ExtResource("1_car")
 
@@ -46,9 +53,30 @@ mesh = ExtResource("7_light_r")
 [node name="TailLights" type="MeshInstance3D" parent="."]
 mesh = ExtResource("8_tail")
 
-[node name="SpareWheel" type="MeshInstance3D" parent="."]
+[node name="SpareWheel" type="Node3D" parent="."]
 transform = Transform3D(0, 0, -0.85, 0, 0.85, 0, 0.85, 0, 0, 0, 0.13, 2.05)
-mesh = ExtResource("9_wheel")
+
+[node name="Tire" type="MeshInstance3D" parent="SpareWheel"]
+mesh = ExtResource("9_tire")
+
+[node name="Rim" type="MeshInstance3D" parent="SpareWheel"]
+mesh = ExtResource("10_rim")
+
+[node name="Decal" type="MeshInstance3D" parent="."]
+
+[node name="Front" type="MeshInstance3D" parent="."]
+
+[node name="Snorkel" type="MeshInstance3D" parent="."]
+visible = false
+mesh = ExtResource("11_snorkel")
+
+[node name="Ladder" type="MeshInstance3D" parent="."]
+visible = false
+mesh = ExtResource("12_ladder")
+
+[node name="MudFlaps" type="MeshInstance3D" parent="."]
+visible = false
+mesh = ExtResource("13_flaps")
 
 [node name="BeamL" type="SpotLight3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 0.9962, 0.0872, 0, -0.0872, 0.9962, -0.625, 0.19, -1.98)
@@ -81,3 +109,9 @@ script = ExtResource("2_wheel")
 [node name="WheelRR" type="RayCast3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.95, -0.2, 1.35)
 script = ExtResource("2_wheel")
+
+[node name="Style" type="Node3D" parent="."]
+script = ExtResource("14_style")
+
+[node name="EngineSound" type="Node3D" parent="."]
+script = ExtResource("15_sound")

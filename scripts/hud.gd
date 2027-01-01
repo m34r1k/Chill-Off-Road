@@ -1,7 +1,7 @@
 class_name Hud
 extends CanvasLayer
-## What's on screen while driving: the minimap, a digital speedometer and an
-## optional info card. The player picks which are shown, how big they are and
+## What's on screen while driving: one dial with the map, speed and engine speed,
+## and an optional info card. The player picks which are shown, how big they are and
 ## where they sit, either in the Esc menu or by dragging them (arranging mode).
 ## Also a controls hint that fades away, and the numbers for the Debug tab.
 
@@ -16,6 +16,7 @@ const CONTROLS_TEXT := """Drive  W / S   or   RT / LT
 Steer  A / D   or   left stick
 Look  mouse   or   right stick      Zoom  wheel   or   D-pad
 Handbrake  Space / A      Reset car  R / Y
+Shift (manual)  Q / E   or   LB / RB      Low range  F / X
 Map  M / Back      Menu  Esc / Start"""
 const ARRANGE_TEXT := """Drag to move      Wheel to resize      Esc when you're done
 Controller:  left stick moves      LB / RB picks      LT / RT resizes      B when you're done"""
@@ -24,13 +25,21 @@ Controller:  left stick moves      LB / RB picks      LT / RT resizes      B whe
 const PLACES := ["Top left", "Top", "Top right", "Left", "Right", "Bottom left", "Bottom", "Bottom right", "Free"]
 const PLACE_AT := [Vector2(0, 0), Vector2(0.5, 0), Vector2(1, 0), Vector2(0, 0.5), Vector2(1, 0.5), Vector2(0, 1), Vector2(0.5, 1), Vector2(1, 1)]
 const FREE := 8
-const PIECES := ["info", "minimap", "speedo"]   ## From top to bottom when stacked.
-const PIECE_NAMES := {"info": "Info card", "minimap": "Minimap", "speedo": "Speedometer"}
+const PIECES := ["info", "minimap"]   ## From top to bottom when stacked.
+const PIECE_NAMES := {"info": "Info card", "minimap": "Dial"}
 const MIN_SIZE := 0.6
 const MAX_SIZE := 1.8
 const MARGIN := 28.0
 const GAP := 10.0
 const SNAP := 18.0                     ## Dragged pieces click to edges and centre lines this close (px).
+
+## The ticks: how many of each, and the part of the circle they cover.
+const TICKS := 26
+const TICKS_FROM := -PI + 0.3
+const TICKS_TO := -0.3
+const RED_TICKS := 4                   ## The last of the engine's ticks: past its redline.
+const TICKS_ROOM := 20.0               ## What the outer ones need round the circle (px).
+const HOT := Color(0.95, 0.36, 0.28)
 
 const COMPASS := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 const INK := MapView.INK
@@ -44,6 +53,9 @@ var _atmosphere: Atmosphere
 var _map: MapView
 var _root: Control
 var _pieces := {}            # name -> Control
+var _minimap: Minimap
+var _dial: Control           # Drawn over the map.
+var _full_speed := 40.0      # Where the speed ticks end (m/s).
 var _hint: Label
 var _debug_panel: PanelContainer
 var _debug: Label
@@ -67,16 +79,19 @@ func _ready() -> void:
 
 	_root = _blank(self)
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_pieces["minimap"] = Minimap.new(_map, _world, _car)
-	_pieces["minimap"].mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_root.add_child(_pieces["minimap"])
-	_pieces["speedo"] = _blank(_root)
-	_pieces["speedo"].draw.connect(_draw_speedo)
+	_pieces["minimap"] = _blank(_root)
+	_minimap = Minimap.new(_map, _world, _car)
+	_minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_pieces["minimap"].add_child(_minimap)
+	_dial = _blank(_pieces["minimap"])
+	_dial.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_dial.draw.connect(_draw_dial)
 	_pieces["info"] = _blank(_root)
 	_pieces["info"].draw.connect(_draw_info)
 
 	_build_hint()
 	_build_debug()
+	add_to_group("settings")
 	_arrange = _blank(self)
 	_arrange.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_arrange.visible = false
@@ -146,15 +161,19 @@ func _process(delta: float) -> void:
 	if Settings.read("info_on"):
 		_info_rows = _info()
 	_layout()
-	_pieces["minimap"].refresh()
-	_pieces["speedo"].queue_redraw()
+	_minimap.visible = Settings.read("minimap_on")
+	if _minimap.visible:
+		_minimap.refresh()
+	_dial.queue_redraw()
 	_pieces["info"].queue_redraw()
 
 
 # --- Layout -----------------------------------------------------------------------
 
 func _shown(piece: String) -> bool:
-	return Settings.read(piece + "_on") and not (piece == "info" and _info_rows.is_empty())
+	if piece == "minimap":
+		return Settings.read("minimap_on") or Settings.read("speedo_on") or Settings.read("speedo_number")
+	return Settings.read(piece + "_on") and not _info_rows.is_empty()
 
 
 func _scale(piece: String) -> float:
@@ -165,9 +184,7 @@ func _size_of(piece: String) -> Vector2:
 	var k := _scale(piece)
 	match piece:
 		"minimap":
-			return Vector2.ONE * roundf(Minimap.BASE_SIZE * k)
-		"speedo":
-			return (Vector2(150.0, 54.0) * k).round()
+			return Vector2.ONE * roundf((Minimap.BASE_SIZE + TICKS_ROOM * 2.0) * k)
 	return (Vector2(210.0, 20.0 + 25.0 * _info_rows.size()) * k).round()
 
 
@@ -179,6 +196,9 @@ func _layout() -> void:
 		if not control.visible:
 			continue
 		control.size = _size_of(piece)
+		if piece == "minimap":
+			_minimap.position = Vector2.ONE * roundf(TICKS_ROOM * _scale(piece))
+			_minimap.size = control.size - _minimap.position * 2.0
 		var place := clampi(Settings.read(piece + "_place"), 0, FREE)
 		if place == FREE:
 			var at: Vector2 = Settings.read(piece + "_at")
@@ -335,7 +355,7 @@ func _draw_arrange() -> void:
 		c.draw_string(font, at, lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 18, INK if i == 0 else Color(INK, 0.75))
 
 
-# --- Speedometer and info card -------------------------------------------------------
+# --- Dial and info card -------------------------------------------------------
 
 func _draw_card(c: Control, k: float) -> void:
 	var style := StyleBoxFlat.new()
@@ -346,26 +366,111 @@ func _draw_card(c: Control, k: float) -> void:
 	c.draw_style_box(style, Rect2(Vector2.ZERO, c.size))
 
 
-## Three LCD-style digits. Unused leading digits stay faintly lit, like a real
-## dashboard display.
-func _draw_speedo() -> void:
-	var c: Control = _pieces["speedo"]
-	var k := _scale("speedo")
-	_draw_card(c, k)
+## One circle for everything: the map inside it, ticks outside the rim for how
+## fast the engine turns, ticks inside it for how fast the car goes. They light
+## up from left to right. The engine's end in a red section that starts exactly
+## at its redline, and can always be seen.
+func _draw_dial() -> void:
+	var c := _dial
+	var k := _scale("minimap")
+	var middle := c.size * 0.5
+	var radius := Minimap.BASE_SIZE * 0.5 * k
 	var accent := Settings.accent()
-	var flat_speed := Vector2(_car.linear_velocity.x, _car.linear_velocity.z).length()
-	var number := clampi(roundi(Settings.speed(flat_speed)), 0, 999)
+	var drive := _car.drivetrain
+	var map: bool = Settings.read("minimap_on")
+	if not map:
+		c.draw_circle(middle, radius, Color(BACKGROUND, 0.72), true, -1.0, true)
+		c.draw_arc(middle, radius - 1.5 * k, 0.0, TAU, 96, Color(INK, 0.35), 1.5 * k, true)
+	if Settings.read("speedo_on"):
+		# Something dark behind the inner ticks, so they show on snow as well.
+		if map:
+			c.draw_arc(middle, radius - 12.0 * k, TICKS_FROM - 0.05, TICKS_TO + 0.05, 64, Color(BACKGROUND, 0.6), 17.0 * k, true)
+		var speed := clampf(_car_speed() / maxf(_full_speed, 1.0), 0.0, 1.0)
+		var turned := clampf(drive.rpm / drive.redline * (TICKS - RED_TICKS) / TICKS, 0.0, 1.0)
+		for i in TICKS:
+			var t := float(i) / (TICKS - 1)
+			var out := Vector2.from_angle(lerpf(TICKS_FROM, TICKS_TO, t))
+			var rpm_lit := clampf(turned * TICKS - i, 0.0, 1.0)
+			var red := i >= TICKS - RED_TICKS
+			_tick(c, middle + out * (radius + 4.0 * k), middle + out * (radius + 15.0 * k), HOT if red else INK, rpm_lit, k, true, 0.65 if red else 0.25)
+			_tick(c, middle + out * (radius - 17.0 * k), middle + out * (radius - 7.0 * k), accent, clampf(speed * TICKS - i, 0.0, 1.0), k, false)
+		# The red section's outer edge.
+		var step := (TICKS_TO - TICKS_FROM) / (TICKS - 1)
+		var red_from := TICKS_TO - step * (RED_TICKS - 0.6)
+		c.draw_arc(middle, radius + 17.0 * k, red_from - 0.01, TICKS_TO + step * 0.25, 16, Color(BACKGROUND, 0.75), 5.0 * k, true)
+		c.draw_arc(middle, radius + 17.0 * k, red_from, TICKS_TO + step * 0.2, 16, HOT, 2.6 * k, true)
+	if Settings.read("speedo_number"):
+		_draw_number(c, middle + Vector2(0.0, radius if map else 0.0), k)
+	_draw_lamps(c, middle + Vector2(0.0, radius - 30.0 * k if map else 44.0 * k), k)
+
+
+## Dim until it's its turn, then bright. Outside the rim there can be anything
+## behind it, so those get a dark edge.
+func _tick(c: Control, from: Vector2, to: Vector2, color: Color, lit: float, k: float, edge: bool, dim := 0.25) -> void:
+	if edge:
+		var past := (to - from).normalized() * 1.2 * k
+		c.draw_line(from - past, to + past, Color(BACKGROUND, 0.75), 5.4 * k, true)
+	c.draw_line(from, to, Color(color, lerpf(dim, 1.0, lit)), lerpf(2.2, 3.0, lit) * k, true)
+
+
+## Gear, speed and unit on a small plate. Unused leading digits stay faintly
+## lit, like a real dashboard display.
+func _draw_number(c: Control, at: Vector2, k: float) -> void:
+	var accent := Settings.accent()
+	var plate := Rect2(at - Vector2(66.0, 17.0) * k, Vector2(132.0, 34.0) * k)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(BACKGROUND, 0.92)
+	style.set_corner_radius_all(roundi(17.0 * k))
+	style.border_color = Color(INK, 0.3)
+	style.set_border_width_all(1)
+	c.draw_style_box(style, plate)
+	var number := clampi(roundi(Settings.speed(_car_speed())), 0, 999)
 	var digits := "%03d" % number
 	var lit := str(number).length()
-	var size := roundi(40.0 * k)
-	var digit_width := _digits.get_string_size("8", HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
-	var x := 16.0 * k
-	var baseline := c.size.y * 0.5 + size * 0.36
+	var size := roundi(26.0 * k)
+	var wide := _digits.get_string_size("8", HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	var base := at.y + size * 0.35
+	c.draw_string(_digits, Vector2(plate.position.x + 9.0 * k, at.y + 5.0 * k), _gear_text(), HORIZONTAL_ALIGNMENT_CENTER, 28.0 * k, roundi(15.0 * k), Color(INK, 0.85))
+	var x := at.x - wide * 1.5
 	for i in 3:
-		c.draw_string(_digits, Vector2(x, baseline), digits[i], HORIZONTAL_ALIGNMENT_LEFT, -1, size,
-				accent if i >= 3 - lit else Color(accent, 0.13))
-		x += digit_width + 2.0 * k
-	c.draw_string(_digits, Vector2(x + 8.0 * k, baseline - 2.0 * k), Settings.speed_unit(), HORIZONTAL_ALIGNMENT_LEFT, -1, roundi(16.0 * k), Color(INK, 0.7))
+		c.draw_string(_digits, Vector2(x, base), digits[i], HORIZONTAL_ALIGNMENT_LEFT, -1, size, accent if i >= 3 - lit else Color(accent, 0.13))
+		x += wide
+	c.draw_string(_digits, Vector2(x + 3.0 * k, at.y + 4.5 * k), Settings.speed_unit(), HORIZONTAL_ALIGNMENT_LEFT, -1, roundi(12.0 * k), Color(INK, 0.65))
+
+
+## Only there when there's something to say: low range is in, or the engine or
+## gearbox is getting worn.
+func _draw_lamps(c: Control, at: Vector2, k: float) -> void:
+	var lamps := []
+	if _car.drivetrain.low:
+		lamps.append(["LOW", Settings.accent()])
+	var damage := get_tree().get_first_node_in_group("car_damage") as CarDamage
+	if damage:
+		for part in [["ENGINE", damage.engine], ["GEARBOX", damage.gearbox]]:
+			if part[1] < 0.5:
+				lamps.append([part[0], HOT if part[1] < 0.25 else Color(0.97, 0.72, 0.3)])
+	var size := roundi(11.0 * k)
+	for i in lamps.size():
+		var width := _digits.get_string_size(lamps[i][0], HORIZONTAL_ALIGNMENT_LEFT, -1, size).x + 12.0 * k
+		var y := at.y - (lamps.size() - 1 - i) * 18.0 * k
+		c.draw_rect(Rect2(at.x - width * 0.5, y - 8.0 * k, width, 15.0 * k), Color(BACKGROUND, 0.85))
+		c.draw_string(_digits, Vector2(at.x - width * 0.5, y + 3.5 * k), lamps[i][0], HORIZONTAL_ALIGNMENT_CENTER, width, size, lamps[i][1])
+
+
+func _car_speed() -> float:
+	return Vector2(_car.linear_velocity.x, _car.linear_velocity.z).length()
+
+
+## The speed ticks run up to what this engine and gearbox can reach.
+func apply_settings() -> void:
+	_full_speed = _car.drivetrain.performance(_car, 1.0)[0]
+
+
+func _gear_text() -> String:
+	var drive := _car.drivetrain
+	if drive.gear < 0:
+		return "R"
+	return ("D%d" if drive.automatic else "%d") % drive.gear
 
 
 func _info() -> Array:
@@ -450,11 +555,17 @@ func debug_rows() -> Array:
 		for wheel in _car.wheels:
 			sunk = maxf(sunk, wheel.sink)
 		rows.append(["ruts", "tyres sunk %s   %d stretches" % [Settings.depth_text(sunk), deform.strip_count()]])
+	var drive := _car.drivetrain
+	var low := "  low range" if drive.low else ""
+	rows.append(["drivetrain", "%s   %.0f rpm   gear %s%s%s" % [drive.engine.name, drive.rpm, _gear_text(), low, "   slipping" if not drive.locked else ""]])
 	var damage := get_tree().get_first_node_in_group("car_damage") as CarDamage
 	if damage:
-		var states := ["fine", "engine failing", "wrecked"]
-		rows.append(["damage", "%s%s   engine %d%%" % [states[damage.state], " (exploded)" if damage.exploded else "", roundi(_car.power * 100.0)]])
-		rows.append(["crashes", "%d of %d   last at %s" % [damage.crashes, CarDamage.CRASHES_TO_BREAK, Settings.speed_text(damage.last_crash_kmh / 3.6)]])
+		var states := ["running", "failing", "wrecked"]
+		rows.append(["engine", "%d%%   %s%s" % [roundi(damage.engine * 100.0), states[damage.state], " (exploded)" if damage.exploded else ""]])
+		rows.append(["gearbox", "%d%%%s" % [roundi(damage.gearbox * 100.0), "   broken" if _car.drivetrain.broken else ""]])
+		if not damage.hits.is_empty():
+			var hit: Dictionary = damage.hits.back()
+			rows.append(["last crash", "%s %s at %s   cost %.1f%%" % [hit.what, hit.where, Settings.speed_text(hit.kmh / 3.6), hit.cost * 100.0]])
 	rows.append(gap)
 	rows.append(["time", Settings.clock_text(_atmosphere.time_of_day) + ("   (flowing)" if _atmosphere.flow else "")])
 	rows.append(["sky", "clouds %d%%   %s" % [roundi(_atmosphere.cloud_coverage * 100.0), Atmosphere.WEATHER_NAMES[_atmosphere.weather].to_lower()]])

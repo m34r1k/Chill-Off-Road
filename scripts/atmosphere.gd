@@ -104,6 +104,11 @@ func _process(delta: float) -> void:
 	_apply()
 
 
+## How dark it is out, 0 (day) to 1 (night).
+func darkness() -> float:
+	return 1.0 - smoothstep(-0.08, 0.1, _sun_direction(_time).y)
+
+
 ## How wet the ground is, 0..1. Soaks up over a rainy spell and dries slowly.
 func wetness() -> float:
 	return _wet

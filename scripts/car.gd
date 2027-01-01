@@ -1,23 +1,19 @@
 class_name Car
 extends RigidBody3D
-## Raycast-suspension off-roader. Reads the pedals and steering, then lets each
-## Wheel child push the body. All four wheels are driven (4x4).
+## Raycast-suspension off-roader. Reads the pedals and steering, asks the
+## Drivetrain what the engine delivers, then lets each Wheel child push the
+## body. All four wheels are driven (4x4).
 
-@export_group("Engine")
-@export var engine_force := 11000.0  ## Total push at standstill (N). Fades to zero at top speed.
-@export var max_speed := 20.0        ## m/s (~72 km/h). Calm, not fast.
-@export var reverse_speed := 4.5
-@export var brake_force := 12000.0
-@export var engine_braking := 1500.0 ## Gentle slowdown when no pedal is pressed (N).
+@export_group("Pedals")
+@export var brake_force := 13500.0
+@export var throttle_speed := 4.0    ## How quickly the throttle opens, so a key isn't a hammer (per second).
 
 @export_group("Steering")
-@export var max_steer_deg := 34.0
-@export var high_speed_steer_deg := 12.0
 @export var steer_speed := 3.5       ## How quickly the wheels turn toward the input (per second).
 
 @export_group("Handling")
 @export var center_of_mass_offset := Vector3(0.0, -0.4, 0.0)
-@export var air_drag := 0.35
+@export var air_drag := 0.72         ## Of a tall, square car (N per (m/s)²).
 
 @export_group("Recovery")
 @export var flip_recover_delay := 2.0 ## Seconds upside-down before the car rights itself.
@@ -29,9 +25,13 @@ var spawn_transform := Transform3D.IDENTITY
 var surface_grip := 1.0 ## Multiplies tyre grip; weather lowers it slightly when wet.
 var distance_driven := 0.0 ## Metres driven on the ground this session.
 var power := 1.0           ## Engine health: 1 = fine, 0 = the engine has died.
+var drivetrain := Drivetrain.new()
 var wrecked := false       ## Done for: no driving, and R asks for a fresh car instead.
 
 var _steer := 0.0
+var _throttle := 0.0
+var _last_speed := 0.0
+var _gaining := 0.0                 # Forward acceleration, smoothed (m/s²).
 var _flipped_time := 0.0
 var _recovering := false
 var _headlights_on := false
@@ -44,25 +44,53 @@ var _brake_glow := 0.0
 @onready var _tail_material := ($TailLights as MeshInstance3D).get_active_material(0) as StandardMaterial3D
 
 
+## Furthest the front wheels turn at each speed: [m/s, degrees]. Any more and
+## they'd only slide.
+const STEERING := [[0.0, 34.0], [12.0, 20.0], [20.0, 11.0], [30.0, 6.0], [45.0, 3.4], [65.0, 2.2]]
+const STANDARD_MASS := 1500.0
+const REVERSE_SPEED := 9.0            ## Where the throttle eases off when backing up (m/s).
+
+
 func _ready() -> void:
 	center_of_mass_mode = CENTER_OF_MASS_MODE_CUSTOM
-	center_of_mass = center_of_mass_offset
+	add_to_group("settings")
+	apply_settings()
 	for child in get_children():
 		if child is Wheel:
 			wheels.append(child)
 	spawn_transform = global_transform
+	# Everything else can read what's fitted now that the wheels are known.
+	get_tree().call_group.call_deferred("settings", "apply_settings")
+
+
+## Fits the engine and gearbox from the Tuning tab, and what they and the skid
+## plates weigh. A heavier engine makes the nose heavier.
+func apply_settings() -> void:
+	drivetrain.fit()
+	var plates: float = CarStyle.skid_plate_mass()
+	mass = STANDARD_MASS + drivetrain.mass + plates
+	center_of_mass = center_of_mass_offset + Vector3(0.0, 0.0, -1.1 * drivetrain.mass / mass)
 
 
 func _physics_process(delta: float) -> void:
-	if _recovering:
+	if _recovering or freeze:
+		drivetrain.step(0.0, 0, true, 0.0, 0.0, 0.0, mass, delta)
 		return
 
 	var speed := forward_speed()
 	var accel := Input.get_action_strength("accelerate")
 	var back := Input.get_action_strength("brake")
 	if wrecked:
-		accel = 0.0
+		# With only the gearbox gone the engine still revs, but that's all.
+		accel = accel if drivetrain.broken and power > 0.0 else 0.0
 		back = 0.0
+
+	if Input.is_action_just_pressed("shift_up"):
+		drivetrain.shift(1)
+	if Input.is_action_just_pressed("shift_down"):
+		drivetrain.shift(-1)
+	if Input.is_action_just_pressed("low_range"):
+		drivetrain.toggle_low(speed)
 
 	# One pedal brakes when moving the other way, and drives otherwise.
 	var drive := 0.0
@@ -81,23 +109,31 @@ func _physics_process(delta: float) -> void:
 		braking = 1.0
 	var hold := accel < 0.05 and back < 0.05 and absf(speed) < 1.0
 
-	var top_speed := max_speed if drive >= 0.0 else reverse_speed
-	var falloff := clampf(1.0 - absf(speed) / top_speed, 0.0, 1.0)
-	var drive_per_wheel := engine_force * power * drive * falloff / wheels.size()
+	if drive < 0.0:
+		drive *= clampf((REVERSE_SPEED + speed) / 2.0, 0.0, 1.0)
+	_throttle = move_toward(_throttle, absf(drive), (throttle_speed if absf(drive) > _throttle else 9.0) * delta)
+	_gaining = lerpf(_gaining, (speed - _last_speed) / delta, 1.0 - exp(-6.0 * delta))
+	_last_speed = speed
+	var turning := 0.0
+	for wheel in wheels:
+		turning += wheel.turning() / wheels.size()
+	drivetrain.power = power
+	var torque := drivetrain.step(_throttle, signi(roundi(signf(drive))), hold, turning, speed / wheels[0].radius, _gaining, mass, delta)
+	# Part of the push goes into spinning up the flywheel along with the car.
+	var inertia := drivetrain.felt_inertia()
+	var radius := wheels[0].radius
+	var drive_per_wheel := torque / radius / wheels.size() * mass / (mass + inertia / (radius * radius))
 	var brake_per_wheel := brake_force * braking / wheels.size()
-	if drive == 0.0 and braking == 0.0:
-		brake_per_wheel = engine_braking / wheels.size()
 
 	# Steering gets gentler as speed rises.
 	var steer_input := 0.0 if wrecked else Input.get_axis("steer_left", "steer_right")
 	_steer = move_toward(_steer, steer_input, steer_speed * delta)
-	var speed_t := clampf(absf(speed) / max_speed, 0.0, 1.0)
-	var steer_angle := deg_to_rad(lerpf(max_steer_deg, high_speed_steer_deg, speed_t)) * _steer
+	var steer_angle := deg_to_rad(_steering_lock(absf(speed))) * _steer
 
 	for wheel in wheels:
 		if wheel.steers:
 			wheel.rotation.y = -steer_angle
-		wheel.simulate(self, drive_per_wheel, brake_per_wheel, hold, delta)
+		wheel.simulate(self, drive_per_wheel, brake_per_wheel, hold, drivetrain.spin_inertia() / wheels.size(), delta)
 
 	# Tail lights: soft when the headlights are on, bright while braking.
 	_brake_glow = move_toward(_brake_glow, 1.0 if braking > 0.05 else 0.0, delta * 10.0)
@@ -112,6 +148,13 @@ func _physics_process(delta: float) -> void:
 		recover()
 	if global_position.y < kill_height:
 		place(spawn_transform)
+
+
+func _steering_lock(speed: float) -> float:
+	for i in STEERING.size() - 1:
+		if speed < STEERING[i + 1][0]:
+			return lerpf(STEERING[i][1], STEERING[i + 1][1], inverse_lerp(STEERING[i][0], STEERING[i + 1][0], speed))
+	return STEERING[-1][1]
 
 
 ## Speed along the car's nose (m/s). Negative when reversing.
@@ -132,7 +175,8 @@ func set_headlights(on: bool) -> void:
 	if on == _headlights_on:
 		return
 	_headlights_on = on
-	var tween := create_tween().set_parallel()
+	# Also while paused, so choosing a time of day in the menu shows them.
+	var tween := create_tween().set_parallel().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
 	for beam in _beams:
 		tween.tween_property(beam, "light_energy", 5.0 if on else 0.0, 0.8)
 	tween.tween_property(_lamp_material, "emission_energy_multiplier", 4.0 if on else 0.6, 0.8)

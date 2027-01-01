@@ -1,5 +1,11 @@
-[gd_resource type="StandardMaterial3D" format=3]
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://shaders/tire.gdshader" id="1_y5khu"]
 
 [resource]
-albedo_color = Color(0.11, 0.11, 0.11, 1)
-roughness = 0.95
+render_priority = 0
+shader = ExtResource("1_y5khu")
+shader_parameter/albedo = Color(0.11, 0.11, 0.11, 1)
+shader_parameter/roughness = null
+shader_parameter/radius = null
+shader_parameter/bulge = 0.75

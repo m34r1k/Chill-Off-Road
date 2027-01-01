@@ -11,6 +11,9 @@ func _ready() -> void:
 	_add("steer_right", [_key(KEY_D), _key(KEY_RIGHT), _axis(JOY_AXIS_LEFT_X, 1.0)], 0.15)
 	_add("handbrake", [_key(KEY_SPACE), _button(JOY_BUTTON_A)])
 	_add("reset_car", [_key(KEY_R), _button(JOY_BUTTON_Y)])
+	_add("shift_up", [_key(KEY_E), _button(JOY_BUTTON_RIGHT_SHOULDER)])
+	_add("shift_down", [_key(KEY_Q), _button(JOY_BUTTON_LEFT_SHOULDER)])
+	_add("low_range", [_key(KEY_F), _button(JOY_BUTTON_X)])
 
 	# Camera (mouse look is handled directly by the camera)
 	_add("cam_left", [_axis(JOY_AXIS_RIGHT_X, -1.0)], 0.2)

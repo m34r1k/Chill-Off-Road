@@ -95,6 +95,7 @@ func _process(_delta: float) -> void:
 			fx.surface = found[0]
 			fx.color = found[1]
 			fx.depth = found[2] if found.size() > 2 else 0.0
+			fx.wheel.road_lift = _world.road_lift_local(fx.wheel.contact_point)
 			fx.wheel.surface_grip = MUD_GRIP if fx.surface == World.Surface.MUD else 1.0
 	for fx in _wheels:
 		_drive(fx)
