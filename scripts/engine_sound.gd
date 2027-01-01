@@ -24,6 +24,8 @@ const MUFFLING := [2300.0, 4800.0, 12000.0]
 const LOUDNESS := [1.6, 2.0, 2.6]
 const REV_TIME := 2.8
 
+var inside := 0.0                      ## 1 = heard from the driver's seat. Set by the camera.
+
 var _car: Car
 var _fitted := ""
 var _loops: Array[Dictionary] = []     # {rpm, on, off}, slowest first.
@@ -48,6 +50,8 @@ func _ready() -> void:
 		_shots[shot] = _player(load(FOLDER + shot + ".wav"))
 	_car.drivetrain.shifted.connect(_on_shifted)
 	_car.drivetrain.blew_off.connect(_shoot.bind("blowoff", 0.5))
+	_car.drivetrain.missed.connect(func() -> void: _shoot("pop_%d" % randi_range(1, 3), randf_range(0.3, 0.6)))
+	_car.drivetrain.slipped.connect(_shoot.bind("clunk", 0.8))
 	_car.drivetrain.popped.connect(func() -> void: _next_pop = 0.04)
 	add_to_group("settings")
 	apply_settings()
@@ -60,6 +64,11 @@ func apply_settings() -> void:
 	if now != _heard and not _heard.is_empty() and get_tree().paused:
 		_revving = REV_TIME
 	_heard = now
+
+
+## How fast the engine can be heard turning (rpm). 0 while it's silent.
+func turning() -> float:
+	return _rpm * _level
 
 
 func _process(delta: float) -> void:
@@ -80,15 +89,17 @@ func _process(delta: float) -> void:
 		_effort = 1.0 if t > 0.16 and t < 0.5 else 0.05
 		boost = up if drive.has_turbo() else 0.0
 	else:
-		_rpm = lerpf(_rpm, drive.rpm, 1.0 - exp(-40.0 * delta))
+		# A damaged engine hunts up and down.
+		var hunting := 1.0 + 0.05 * drive.roughness * sin(Time.get_ticks_msec() * 0.019) * sin(Time.get_ticks_msec() * 0.0071)
+		_rpm = lerpf(_rpm, drive.rpm * hunting, 1.0 - exp(-40.0 * delta))
 		_effort = lerpf(_effort, drive.effort, 1.0 - exp(-20.0 * delta))
 
 	var high := clampf(_rpm / drive.redline, 0.0, 1.1)
 	# A dying engine fades out as it winds down.
 	var alive := smoothstep(0.25, 0.8, _rpm / drive.idle)
-	var loud: float = _level * alive * lerpf(0.34, 1.0, high) * lerpf(0.55, 1.0, _effort) * LOUDNESS[drive.exhaust()]
+	var loud: float = _level * alive * lerpf(0.34, 1.0, high) * lerpf(0.55, 1.0, _effort) * LOUDNESS[drive.exhaust()] * lerpf(1.0, 0.5, inside)
 	_blend(loud)
-	_filter.cutoff_hz = MUFFLING[drive.exhaust()] * lerpf(0.7, 1.25, high) * lerpf(0.75, 1.0, _effort)
+	_filter.cutoff_hz = MUFFLING[drive.exhaust()] * lerpf(0.7, 1.25, high) * lerpf(0.75, 1.0, _effort) * lerpf(1.0, 0.5, inside)
 
 	_whine("turbo", 0.5 * boost * boost * _level if drive.has_turbo() else 0.0, 0.45 + 0.85 * boost)
 	_whine("supercharger", (0.1 + 0.4 * _effort) * high * alive * _level if drive.has_supercharger() else 0.0, 0.25 + 1.9 * high)

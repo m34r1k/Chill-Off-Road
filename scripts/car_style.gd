@@ -3,8 +3,7 @@ extends Node3D
 ## Dresses the car the way the player set it up in the Tuning tab: paint,
 ## decals, tires, rims, what's bolted on, how high it rides and how much air is
 ## in the tires. Only the last two change how it drives; the rest is for looks.
-## (The engine and gearbox are in Drivetrain; this only shows what fits under the floor.)
-## Also keeps the axles and springs under the car in step with its wheels.
+## (The engine and gearbox are in Drivetrain; this only shows what fits under the floor, and Chassis what it stands on.)
 
 ## Each option as [name, mesh or colour, ...]. The first is the standard one,
 ## except for the roof, which comes with its rack.
@@ -63,12 +62,14 @@ const ROOF_COLORS := [
 	["Dune", Color(0.66, 0.55, 0.38)],
 	["Pine", Color(0.1, 0.22, 0.15)],
 ]
+## Decals have more meshes for the parts on the hood and the driver's door, which
+## move with those.
 const DECALS := [
-	["None", null],
-	["Hood stripes", preload("res://models/extras/decal_stripes.res")],
-	["Retro bands", preload("res://models/extras/decal_retro.res")],
-	["Ridgeline", preload("res://models/extras/decal_ridge.res")],
-	["Hood panel", preload("res://models/extras/decal_hood.res")],
+	["None", null, null, null],
+	["Hood stripes", preload("res://models/extras/decal_stripes.res"), preload("res://models/extras/decal_stripes_hood.res"), null],
+	["Retro bands", preload("res://models/extras/decal_retro.res"), null, preload("res://models/extras/decal_retro_door.res")],
+	["Ridgeline", preload("res://models/extras/decal_ridge.res"), null, preload("res://models/extras/decal_ridge_door.res")],
+	["Hood panel", null, preload("res://models/extras/decal_hood_hood.res"), null],
 ]
 const DECAL_COLORS := [
 	["Ivory", Color(0.8, 0.76, 0.66)],
@@ -79,10 +80,12 @@ const DECAL_COLORS := [
 	["Moss", Color(0.34, 0.4, 0.2)],
 ]
 const TINTS := [
-	["Smoke", Color(0.08, 0.1, 0.12)],
-	["Bronze", Color(0.17, 0.11, 0.05)],
-	["Green", Color(0.05, 0.14, 0.1)],
-	["Blue", Color(0.05, 0.12, 0.22)],
+	["Smoke", Color(0.08, 0.1, 0.12, 0.4)],
+	["Bronze", Color(0.17, 0.11, 0.05, 0.45)],
+	["Green", Color(0.05, 0.14, 0.1, 0.45)],
+	["Blue", Color(0.05, 0.12, 0.22, 0.45)],
+	["Clear", Color(0.1, 0.13, 0.14, 0.2)],
+	["Limo", Color(0.03, 0.035, 0.04, 0.88)],
 ]
 const ROOFS := [
 	["Bare", null],
@@ -121,15 +124,12 @@ static var lamp_material: StandardMaterial3D = preload("res://models/materials/l
 static var tire_letters_material: ShaderMaterial = preload("res://models/materials/tire_letters.tres")
 static var tire_line_material: ShaderMaterial = preload("res://models/materials/tire_line.tres")
 
-const SPRING_X := 0.665           ## Where the springs stand on the axle.
-const SPRING_TOP := 0.05          ## Where they meet the body.
 const SCORCHED := Color(0.14, 0.12, 0.11)
 
 var _car: Car
+var _dents: CarDents
 var _wheels: Array[Wheel] = []    # Front left, front right, rear left, rear right.
 var _wheel_height := 0.0          # Of the wheels' mounts, at standard ride height.
-var _axles: Array[MeshInstance3D] = []
-var _springs: Array[MeshInstance3D] = []
 var _exhaust: MeshInstance3D
 var _plates: Array[MeshInstance3D] = []
 var _burnt := false
@@ -138,23 +138,20 @@ var _scorch: Tween
 
 func _ready() -> void:
 	_car = get_parent()
+	_dents = _car.get_node("Dents")
 	for wheel in ["WheelFL", "WheelFR", "WheelRL", "WheelRR"]:
 		_wheels.append(_car.get_node(wheel))
 	_wheel_height = _wheels[0].position.y
-	for i in 2:
-		_axles.append(_part(preload("res://models/extras/axle.res")))
-		for side in 2:
-			_springs.append(_part(preload("res://models/extras/spring.res")))
-	_part(preload("res://models/extras/underside.res"))
-	_exhaust = _part(EXHAUSTS[0])
-	_plates.append(_part(preload("res://models/extras/skid_engine.res")))
-	_plates.append(_part(preload("res://models/extras/skid_gearbox.res")))
+	_exhaust = _part(null)
+	for plate: Mesh in [preload("res://models/extras/skid_engine.res"), preload("res://models/extras/skid_gearbox.res")]:
+		_plates.append(_part(null))
+		_dents.wear(_plates[-1], plate)
+	# Everything a crash can bend goes through CarDents.
+	for part in ["Body", "Cabin", "HeadlightL", "HeadlightR", "TailLights", "Snorkel", "Ladder", "MudFlaps"]:
+		var node := _car.get_node(part) as MeshInstance3D
+		_dents.wear(node, node.mesh)
 	add_to_group("settings")
 	apply_settings()
-
-
-func _physics_process(_delta: float) -> void:
-	_place_axles()
 
 
 ## The names in one of the lists above, for the menu.
@@ -188,7 +185,8 @@ func scorch() -> void:
 	_scorch = create_tween().set_parallel()
 	for material in [paint_material, roof_material, decal_material, decal_soft_material]:
 		_scorch.tween_property(material, "albedo_color", SCORCHED, 0.6)
-	_scorch.tween_property(glass_material, "albedo_color", Color(0.05, 0.05, 0.05), 0.6)
+	_scorch.tween_property(glass_material, "albedo_color", Color(0.05, 0.05, 0.05, 0.8), 0.6)
+	(_car.get_node("Interior") as CarInterior).scorch()
 
 
 ## A fresh car, back in its own colours.
@@ -197,13 +195,16 @@ func restore() -> void:
 		_scorch.kill()
 	_burnt = false
 	_colour()
+	(_car.get_node("Interior") as CarInterior).restore()
 
 
 func _dress() -> void:
 	_show("Decal", _chosen(DECALS, "decal")[1])
+	(_car.get_node("EngineBay") as EngineBay).set_decal(_chosen(DECALS, "decal")[2])
+	(_car.get_node("Interior") as CarInterior).set_decal(_chosen(DECALS, "decal")[3])
 	_show("Roof", _chosen(ROOFS, "roof")[1])
 	_show("Front", _chosen(FRONTS, "front")[1])
-	_exhaust.mesh = _chosen(EXHAUSTS, "exhaust")
+	_dents.wear(_exhaust, _chosen(EXHAUSTS, "exhaust"))
 	for i in _plates.size():
 		_plates[i].visible = Settings.read("skid_plates") > i
 	for part in [["SpareWheel", "spare_wheel"], ["Snorkel", "snorkel"], ["Ladder", "ladder"], ["MudFlaps", "mud_flaps"]]:
@@ -217,7 +218,7 @@ func _dress() -> void:
 
 
 func _show(node: String, mesh: Mesh) -> void:
-	(_car.get_node(node) as MeshInstance3D).mesh = mesh
+	_dents.wear(_car.get_node(node), mesh)
 
 
 func _colour() -> void:
@@ -272,21 +273,7 @@ func _set_up_wheels() -> void:
 	if grounded >= 2 and absf(rise) > 0.0001:
 		_car.global_position += _car.global_basis.y * rise
 		_car.reset_physics_interpolation()
-	_place_axles()
-
-
-## Each axle lies between its two wheels; the springs reach from it to the body.
-func _place_axles() -> void:
-	for i in 2:
-		var left := _wheels[i * 2]
-		var right := _wheels[i * 2 + 1]
-		var tilt := atan2(right.axle_height() - left.axle_height(), right.position.x - left.position.x)
-		var middle := Vector3(0.0, (left.axle_height() + right.axle_height()) * 0.5, left.position.z)
-		_axles[i].transform = Transform3D(Basis(Vector3.BACK, tilt), middle)
-		for side in 2:
-			var x := SPRING_X if side == 1 else -SPRING_X
-			var foot := middle + Vector3(x, x * tan(tilt) + 0.045, 0.0)
-			_springs[i * 2 + side].transform = Transform3D(Basis.from_scale(Vector3(1.0, maxf(SPRING_TOP - foot.y, 0.08), 1.0)), foot)
+	(_car.get_node("Chassis") as Chassis).place()
 
 
 func _part(mesh: Mesh) -> MeshInstance3D:

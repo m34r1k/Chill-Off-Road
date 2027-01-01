@@ -195,12 +195,12 @@ def one_shots():
     return shots
 
 
-def save(name, sound):
+def save(name, sound, folder=OUT):
     peak = np.abs(sound).max()
     if peak > 0.97:
         sound = sound * 0.97 / peak
     data = (sound * 32767).astype("<i2").tobytes()
-    with wave.open(os.path.join(OUT, name + ".wav"), "wb") as f:
+    with wave.open(os.path.join(folder, name + ".wav"), "wb") as f:
         f.setnchannels(1)
         f.setsampwidth(2)
         f.setframerate(RATE)

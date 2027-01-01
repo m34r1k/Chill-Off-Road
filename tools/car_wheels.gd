@@ -229,7 +229,9 @@ func _barrel(b: MeshBuilder, dish: Vector2) -> void:
 			dish, Vector2(WELL, dish.y - 0.004)], RIM_FACETS)
 	_revolve(b, "trim", [Vector2(WELL, dish.y), Vector2(WELL, 0.0)], RIM_FACETS)
 	_revolve(b, "metal", [Vector2(WELL, 0.17), Vector2(WELL + 0.012, 0.166), Vector2(WELL + 0.012, 0.09)], RIM_FACETS)
-	_revolve(b, "trim", [Vector2(-0.12, 0.0), Vector2(-0.12, 0.25), Vector2(-BEAD.x - 0.006, 0.285)], RIM_FACETS)
+	# Open at the back, where the hub and brake go in (see tools/car_chassis.gd).
+	_revolve(b, "trim", [Vector2(WELL - 0.005, 0.0), Vector2(WELL - 0.005, 0.234)], RIM_FACETS)
+	_revolve(b, "rim", [Vector2(WELL - 0.005, 0.234), Vector2(-0.15, 0.246), Vector2(-0.164, 0.25), Vector2(-BEAD.x - 0.006, 0.285)], RIM_FACETS)
 
 
 ## A spoke from the hub to the dish with a soft ridge down its middle.

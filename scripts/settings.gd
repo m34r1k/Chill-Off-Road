@@ -9,6 +9,7 @@ class_name Settings
 const SPEED_UNITS := ["km/h", "mph", "m/s"]
 const SPEED_SCALE := [3.6, 2.236936, 1.0]   ## From metres per second.
 const DISTANCE_UNITS := ["Metric", "Imperial"]
+const MODES := ["Chill", "Real"]              ## Chill: nothing ever breaks.
 const CLOCKS := ["24-hour", "12-hour"]
 const FRAME_LIMITS := [0, 30, 60, 120, 144]
 const UI_SCALES := [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0]
@@ -20,13 +21,14 @@ const METERS_PER_MILE := 1609.344
 
 ## Every setting, by menu tab, with its default.
 const DEFAULTS := {
+	"game": {"mode": 1}, # on the General tab, but resetting that leaves it alone
 	"general": {
 		"speed_unit": 0, "distance_unit": 0, "clock": 0,
 		"fov": 65.0, "camera_shake": 1.0, "volume": 0.8, "engine_volume": 1.0,
 		"fullscreen": false, "vsync": true, "frame_limit": 0,
 	},
 	"interface": {
-		"ui_scale": 2, "hud_opacity": 1.0, "accent": 0, "controls_hint": true,
+		"ui_scale": 2, "hud_opacity": 1.0, "accent": 0,
 		# Each HUD piece: shown, size, place (an index into Hud.PLACES) and, when
 		# the place is free, where it sits (0..1 across and down the screen).
 		"minimap_on": true, "minimap_size": 1.0, "minimap_place": 7, "minimap_at": Vector2(1.0, 1.0),
@@ -46,8 +48,11 @@ const DEFAULTS := {
 		"roof": 1, "front": 0, "lamp_color": 0,
 		# What's under the hood and the floor. Lists are in Drivetrain and CarStyle.
 		"engine": 2, "intake": false, "exhaust": 0, "boost": 0, "engine_tune": 0, "flywheel": false,
-		"gearbox": 1, "gearing": 1.0, "low_range": 0, "shift_style": 1, "skid_plates": 0,
+		"gearbox": 1, "gearing": 1.0, "low_range": 0, "shift_style": 1, "diff_front": 0, "diff_rear": 0, "skid_plates": 0,
 		"spare_wheel": true, "snorkel": false, "ladder": false, "mud_flaps": false,
+		# The cabin. Lists are in CarInterior.
+		"cabin_wheel": 0, "cabin_seats": 0, "seat_color": 0, "cabin_trim": 0, "shift_knob": 0,
+		"dial_light": 0, "cabin_glow": 1, "dash_item": 0, "charm": 0, "radio": false, "cup": false, "cargo": false,
 	},
 	"controls": {
 		"mouse_speed": 1.0, "stick_speed": 1.0, "invert_look": false, "recenter": true,
@@ -100,6 +105,11 @@ static func _load() -> void:
 
 static func _notify() -> void:
 	(Engine.get_main_loop() as SceneTree).call_group("settings", "apply_settings")
+
+
+## Whether crashes, rocks and hard landings leave the car as it was.
+static func chill() -> bool:
+	return read("mode") == 0
 
 
 static func accent() -> Color:

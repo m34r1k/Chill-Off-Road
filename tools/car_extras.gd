@@ -1,8 +1,7 @@
 extends "res://tools/car_shape.gd"
 ## Everything that can be fitted to the SUV: roof racks and what they carry,
-## front bars, a snorkel, ladder and mud flaps, what's under it (axles, springs,
-## engine, gearbox, exhausts and skid plates), and the decals on its paint. None
-## of it collides: what it does to the car is in the scripts.
+## front bars, a snorkel, ladder and mud flaps, exhausts and skid plates, and the
+## decals on its paint. None of it collides: what it does to the car is in the scripts.
 
 
 # --- Roof --------------------------------------------------------------------------
@@ -24,7 +23,7 @@ func build_rack(load_kind := "") -> ArrayMesh:
 			_gear(b)
 		"tent":
 			_tent(b)
-	return b.commit(materials)
+	return b.commit(materials, 0.3)
 
 
 ## A slim bar of ten lamps across the front of the rack. They share the
@@ -154,7 +153,7 @@ func build_bar(kind: String) -> ArrayMesh:
 		_bull_bar(b)
 	else:
 		_winch(b)
-	return b.commit(materials)
+	return b.commit(materials, 0.22)
 
 
 ## A tube hoop round the grille, wings that pass under the headlights, and two
@@ -215,7 +214,7 @@ func build_snorkel() -> ArrayMesh:
 	_chamfer_box(b, "trim", head, Vector3(0.1, 0.15, 0.12), 0.018)
 	for i in 4:
 		_box(b, "metal", head + Vector3(0.0, -0.042 + i * 0.028, -0.061), Vector3(0.066, 0.009, 0.006))
-	return b.commit(materials)
+	return b.commit(materials, 0.22)
 
 
 func build_mud_flaps() -> ArrayMesh:
@@ -226,7 +225,7 @@ func build_mud_flaps() -> ArrayMesh:
 			var top := Vector3(0.855 * side, -0.285, axle + 0.515)
 			_chamfer_box(b, "trim", top + lean * Vector3(0.0, -0.165, 0.0), Vector3(0.3, 0.33, 0.018), 0.006, lean)
 			_box(b, "metal", top + lean * Vector3(0.0, -0.31, 0.011), Vector3(0.28, 0.022, 0.004), lean)
-	return b.commit(materials)
+	return b.commit(materials, 0.3)
 
 
 ## A ladder up the right of the tailgate, hooked over the roof.
@@ -240,83 +239,10 @@ func build_ladder() -> ArrayMesh:
 		_tube(b, "trim", [Vector3(0.41, y, z), Vector3(0.6, y, z)], 0.013)
 	for x in [0.41, 0.6]:
 		_box(b, "trim", Vector3(x, 0.36, 1.92), Vector3(0.03, 0.03, 0.07))
-	return b.commit(materials)
+	return b.commit(materials, 0.3)
 
 
 # --- Underneath ----------------------------------------------------------------------
-
-## A solid axle with its differential. The car places one between each pair of
-## wheels, so it rides up and down with them.
-func build_axle() -> ArrayMesh:
-	var b := MeshBuilder.new()
-	_tube(b, "trim", [Vector3(-0.79, 0.0, 0.0), Vector3(-0.2, 0.0, 0.0), Vector3(-0.02, 0.0, 0.0), Vector3(0.79, 0.0, 0.0)], 0.036, 8)
-	var rings := []
-	for end in [[-0.14, 0.05], [-0.08, 0.1], [0.08, 0.1], [0.14, 0.05]]:
-		var ring := []
-		for k in 8:
-			ring.append(Vector3(end[0], end[1] * cos(TAU * (k + 0.5) / 8.0), end[1] * 1.15 * sin(TAU * (k + 0.5) / 8.0)))
-		rings.append(ring)
-	_loft(b, "metal", rings)
-	for side in [1.0, -1.0]:
-		_tube(b, "trim", [Vector3(0.7 * side, 0.0, 0.0), Vector3(0.76 * side, 0.0, 0.0)], 0.07, 8)
-		# Seats for the coil springs.
-		_tube(b, "trim", [Vector3(0.665 * side, 0.03, 0.0), Vector3(0.665 * side, 0.05, 0.0)], 0.062, 8)
-	return b.commit(materials)
-
-
-## A coil spring round its damper, one metre tall: the car squashes it to fit.
-func build_spring() -> ArrayMesh:
-	var b := MeshBuilder.new()
-	const TURNS := 6
-	const STEPS := 9
-	var path := []
-	for i in TURNS * STEPS + 1:
-		var a := TAU * i / STEPS
-		path.append(Vector3(0.056 * cos(a), float(i) / (TURNS * STEPS), 0.056 * sin(a)))
-	_tube(b, "spring", path, 0.013, 5)
-	_tube(b, "trim", [Vector3.ZERO, Vector3(0.0, 0.55, 0.0)], 0.024, 8)
-	_tube(b, "metal", [Vector3(0.0, 0.55, 0.0), Vector3(0.0, 1.0, 0.0)], 0.012, 6)
-	return b.commit(materials)
-
-
-## The bottom of the engine, the gearbox and transfer case behind it, and the
-## shafts to both axles. They hang just below the floor, where rocks find them.
-func build_underside() -> ArrayMesh:
-	var b := MeshBuilder.new()
-	# Engine: a finned oil pan, its flange, and the drain plug.
-	_chamfer_box(b, "trim", Vector3(0.0, -0.308, -0.92), Vector3(0.5, 0.025, 0.5), 0.008)
-	_chamfer_box(b, "case", Vector3(0.0, -0.335, -0.9), Vector3(0.42, 0.07, 0.4), 0.02)
-	for i in 6:
-		_box(b, "case", Vector3(-0.15 + i * 0.06, -0.372, -0.93), Vector3(0.012, 0.012, 0.28))
-	_tube(b, "metal", [Vector3(0.0, -0.368, -0.745), Vector3(0.0, -0.382, -0.745)], 0.02, 6)
-	for side in [1.0, -1.0]:
-		for z in [-1.13, -0.99, -0.85, -0.71]:
-			_tube(b, "metal", [Vector3(0.232 * side, -0.318, z), Vector3(0.232 * side, -0.328, z)], 0.009, 6)
-	# Gearbox: the bell housing, a ribbed case drawing in towards the back.
-	var rings := []
-	for station in [[-0.68, 0.2, -0.372], [-0.6, 0.2, -0.372], [-0.46, 0.145, -0.358], [0.0, 0.125, -0.352], [0.06, 0.14, -0.36]]:
-		var w: float = station[1]
-		var low: float = station[2]
-		rings.append([Vector3(w, -0.3, station[0]), Vector3(w, low + 0.025, station[0]), Vector3(w - 0.035, low, station[0]),
-				Vector3(-w + 0.035, low, station[0]), Vector3(-w, low + 0.025, station[0]), Vector3(-w, -0.3, station[0])])
-	_loft(b, "case", rings)
-	for i in 5:
-		_box(b, "case", Vector3(0.0, -0.355, -0.42 + i * 0.09), Vector3(0.25, 0.016, 0.014))
-	_chamfer_box(b, "metal", Vector3(0.0, -0.33, -0.665), Vector3(0.43, 0.085, 0.018), 0.006)
-	# Transfer case, offset to the side the front shaft leaves from.
-	_chamfer_box(b, "case", Vector3(0.07, -0.335, 0.19), Vector3(0.36, 0.085, 0.27), 0.025)
-	_tube(b, "trim", [Vector3(0.0, -0.345, 0.32), Vector3(0.0, -0.35, 0.37)], 0.045, 8)
-	_tube(b, "trim", [Vector3(0.19, -0.345, 0.06), Vector3(0.19, -0.35, 0.01)], 0.042, 8)
-	# A crossmember holds it up.
-	_chamfer_box(b, "trim", Vector3(0.0, -0.325, 0.42), Vector3(1.05, 0.04, 0.07), 0.01)
-	# Shafts, with their joints, down to where the axles sit at rest.
-	for shaft in [[Vector3(0.0, -0.352, 0.37), Vector3(0.0, -0.49, 1.2)], [Vector3(0.19, -0.345, 0.01), Vector3(0.08, -0.425, -1.24)]]:
-		_tube(b, "metal", shaft, 0.021, 8)
-		for end in 2:
-			var at: Vector3 = (shaft[end] as Vector3).lerp(shaft[1 - end], 0.05)
-			_chamfer_box(b, "trim", at, Vector3(0.062, 0.062, 0.07), 0.016)
-	return b.commit(materials)
-
 
 ## From the engine back, along the left of the gearbox.
 ##   standard  a big silencer and one plain tailpipe
@@ -325,57 +251,79 @@ func build_underside() -> ArrayMesh:
 func build_exhaust(kind: String) -> ArrayMesh:
 	var b := MeshBuilder.new()
 	var thick := 0.034 if kind == "straight" else 0.026
-	var run := [Vector3(-0.2, -0.33, -0.86), Vector3(-0.3, -0.342, -0.72), Vector3(-0.34, -0.342, -0.3)]
+	var run := [Vector3(-0.2, -0.33, -0.86), Vector3(-0.3, -0.342, -0.72), Vector3(-0.33, -0.345, -0.3)]
 	if kind == "straight":
-		_tube(b, "metal", run + [Vector3(-0.36, -0.342, 0.18), Vector3(-0.46, -0.342, 0.42), Vector3(-0.7, -0.335, 0.56), Vector3(-0.915, -0.33, 0.62)], thick, 8)
-		_tube(b, "metal", [Vector3(-0.85, -0.332, 0.604), Vector3(-0.93, -0.33, 0.626)], 0.045, 10)
-		_tube(b, "trim", [Vector3(-0.925, -0.33, 0.625), Vector3(-0.932, -0.33, 0.627)], 0.036, 10)
-		_box(b, "trim", Vector3(-0.72, -0.305, 0.565), Vector3(0.03, 0.03, 0.05))
-		return b.commit(materials)
-	_tube(b, "metal", run + [Vector3(-0.38, -0.342, 0.12)], thick, 8)
-	var fat := Vector3(0.25, 0.085, 0.5) if kind == "standard" else Vector3(0.17, 0.075, 0.4)
-	_chamfer_box(b, "metal", Vector3(-0.4, -0.344, 0.66), fat, 0.03)
+		# Under the frame and out to the side.
+		_tube(b, "metal", run + [Vector3(-0.34, -0.365, 0.1), Vector3(-0.38, -0.405, 0.3), Vector3(-0.48, -0.412, 0.43), Vector3(-0.7, -0.405, 0.48), Vector3(-0.9, -0.4, 0.5)], thick, 8)
+		_tube(b, "metal", [Vector3(-0.84, -0.402, 0.494), Vector3(-0.935, -0.399, 0.503)], 0.045, 10)
+		_tube(b, "trim", [Vector3(-0.93, -0.399, 0.5025), Vector3(-0.937, -0.399, 0.5032)], 0.036, 10)
+		_hanger(b, Vector3(-0.74, -0.405, 0.483), -0.33)
+		_hanger(b, Vector3(-0.335, -0.35, -0.16), -0.3)
+		return b.commit(materials, 0.3)
+	_tube(b, "metal", run + [Vector3(-0.33, -0.372, 0.0), Vector3(-0.33, -0.375, 0.45)], thick, 8)
+	var fat := Vector3(0.25, 0.1, 0.5) if kind == "standard" else Vector3(0.17, 0.085, 0.4)
+	_chamfer_box(b, "metal", Vector3(-0.33, -0.366, 0.72), fat, 0.03)
 	for z in [-0.17, 0.17]:
-		_chamfer_box(b, "trim", Vector3(-0.4, -0.344, 0.66 + z), Vector3(fat.x + 0.012, fat.y + 0.008, 0.02), 0.03)
-	_tube(b, "metal", [Vector3(-0.38, -0.342, 0.1), Vector3(-0.4, -0.344, 0.45)], thick, 8)
+		_chamfer_box(b, "trim", Vector3(-0.33, -0.366, 0.72 + z), Vector3(fat.x + 0.012, fat.y + 0.008, 0.02), 0.03)
+		_hanger(b, Vector3(-0.33 - fat.x * 0.5, -0.34, 0.72 + z), -0.3)
 	# Over the axle and out at the back.
-	_tube(b, "metal", [Vector3(-0.4, -0.344, 0.88), Vector3(-0.43, -0.335, 1.05), Vector3(-0.47, -0.322, 1.3), Vector3(-0.5, -0.335, 1.6), Vector3(-0.5, -0.345, 1.9)], thick, 8)
+	_tube(b, "metal", [Vector3(-0.33, -0.37, 0.92), Vector3(-0.35, -0.366, 1.08), Vector3(-0.385, -0.335, 1.24), Vector3(-0.4, -0.332, 1.48), Vector3(-0.42, -0.372, 1.68), Vector3(-0.43, -0.372, 1.9)], thick, 8)
+	_hanger(b, Vector3(-0.425, -0.372, 1.72), -0.3)
 	if kind == "standard":
-		_tube(b, "trim", [Vector3(-0.5, -0.345, 1.86), Vector3(-0.5, -0.348, 1.97)], 0.032, 8)
+		_tube(b, "trim", [Vector3(-0.43, -0.372, 1.86), Vector3(-0.43, -0.375, 1.97)], 0.032, 8)
 	else:
-		_tube(b, "metal", [Vector3(-0.5, -0.335, 1.6), Vector3(0.0, -0.335, 1.66), Vector3(0.5, -0.345, 1.78), Vector3(0.5, -0.345, 1.9)], thick, 8)
+		_tube(b, "metal", [Vector3(-0.42, -0.372, 1.68), Vector3(0.0, -0.376, 1.7), Vector3(0.42, -0.372, 1.79), Vector3(0.43, -0.372, 1.9)], thick, 8)
+		_hanger(b, Vector3(0.42, -0.372, 1.8), -0.3)
 		for side in [1.0, -1.0]:
 			for off in [-0.045, 0.045]:
-				var at := Vector3(0.5 * side + off, -0.345, 1.88)
+				var at := Vector3(0.43 * side + off, -0.372, 1.88)
 				_tube(b, "metal", [at, at + Vector3(0.0, -0.002, 0.115)], 0.04, 10)
 				_tube(b, "trim", [at + Vector3(0.0, -0.002, 0.113), at + Vector3(0.0, -0.002, 0.117)], 0.031, 10)
-	return b.commit(materials)
+	return b.commit(materials, 0.3)
+
+
+## A strap that holds a pipe up to the floor.
+func _hanger(b: MeshBuilder, at: Vector3, top: float) -> void:
+	_box(b, "trim", Vector3(at.x, (at.y + top) * 0.5, at.z), Vector3(0.018, maxf(top - at.y, 0.02), 0.03))
+	_box(b, "trim", Vector3(at.x, top - 0.004, at.z), Vector3(0.05, 0.01, 0.04))
 
 
 ## Steel plate bolted under the vulnerable parts, pressed with ribs so it slides
 ## over rocks. "engine": a ramp under the bumper and a tray under the oil pan,
-## either side of the axle. "gearbox": a long tray from there to the crossmember.
+## either side of the axle. "gearbox": a long tray from there to the end of the transfer case.
 func build_skid_plate(kind: String) -> ArrayMesh:
 	var b := MeshBuilder.new()
 	if kind == "gearbox":
-		_plate(b, [[-0.64, -0.383, 0.33], [-0.58, -0.396, 0.34], [0.38, -0.396, 0.34], [0.46, -0.37, 0.33]], [-0.2, 0.0, 0.2], [-0.56, 0.36])
+		_plate(b, [[-0.64, -0.383, 0.33], [-0.58, -0.4, 0.34], [0.19, -0.4, 0.34], [0.265, -0.378, 0.33]], [-0.2, 0.0, 0.2], [-0.56, 0.17], -0.3)
 		for x in [-0.24, 0.24]:
-			_bolt(b, Vector3(x, -0.396, -0.1))
-		return b.commit(materials)
+			_bolt(b, Vector3(x, -0.4, -0.1))
+		return b.commit(materials, 0.25)
 	_plate(b, [[-2.005, -0.235, 0.36], [-1.93, -0.33, 0.39], [-1.84, -0.386, 0.4], [-1.57, -0.396, 0.37], [-1.53, -0.385, 0.36]], [-0.22, -0.073, 0.073, 0.22], [-1.9, -1.6])
 	_plate(b, [[-1.15, -0.38, 0.33], [-1.1, -0.396, 0.34], [-0.72, -0.396, 0.34], [-0.66, -0.386, 0.33]], [-0.2, 0.0, 0.2], [-1.08, -0.74])
-	return b.commit(materials)
+	return b.commit(materials, 0.25)
 
 
 ## One plate. sections: [z, y, half its width] from front to back. ribs: where
-## they run along it (x), between the two z in `span`.
-func _plate(b: MeshBuilder, sections: Array, ribs: Array, span: Array) -> void:
+## they run along it (x), between the two z in `span`. notch: the right half starts
+## only here (z), to let the front shaft by.
+func _plate(b: MeshBuilder, sections: Array, ribs: Array, span: Array, notch := -INF) -> void:
 	const THICK := 0.012
 	const LIP := 0.05      ## The sides turn up, which stiffens it.
 	for i in sections.size() - 1:
 		var s0: Array = sections[i]
 		var s1: Array = sections[i + 1]
 		for side in [1.0, -1.0]:
+			s0 = sections[i]
+			if side > 0.0 and s0[0] < notch:
+				if s1[0] <= notch:
+					continue
+				var t := inverse_lerp(s0[0], s1[0], notch)
+				s0 = [notch, lerpf(s0[1], s1[1], t), lerpf(s0[2], s1[2], t)]
+			elif side < 0.0 and s0[0] < notch:
+				# The edge the notch leaves along the middle.
+				var end := minf(s1[0], notch)
+				var low := Vector3(0.0, _plate_y(sections, end), end)
+				b.quad("plate", Vector3(0.0, s0[1], s0[0]), low, low + Vector3(0.0, THICK, 0.0), Vector3(0.0, s0[1] + THICK, s0[0]), Vector3.RIGHT)
 			var edge0 := Vector3(s0[2] * side, s0[1], s0[0])
 			var edge1 := Vector3(s1[2] * side, s1[1], s1[0])
 			var mid0 := Vector3(0.0, s0[1], s0[0])
@@ -388,7 +336,7 @@ func _plate(b: MeshBuilder, sections: Array, ribs: Array, span: Array) -> void:
 			b.quad("plate", mid0 + over, edge0 + over, edge1 + over, mid1 + over, Vector3.UP)
 			b.quad("plate", edge0 + over, up0 + over, up1 + over, edge1 + over, Vector3(-0.6 * side, 0.8, 0.0))
 			b.quad("plate", up0, up0 + over, up1 + over, up1, Vector3(side, 0.0, 0.0))
-			if i == 0:
+			if s0[0] == sections[0][0] or s0[0] == notch:
 				b.quad("plate", mid0, edge0, edge0 + over, mid0 + over, Vector3.FORWARD)
 				b.quad("plate", edge0, up0, up0 + over, edge0 + over, Vector3.FORWARD)
 			if i == sections.size() - 2:
@@ -396,9 +344,10 @@ func _plate(b: MeshBuilder, sections: Array, ribs: Array, span: Array) -> void:
 				b.quad("plate", edge1, up1, up1 + over, edge1 + over, Vector3.BACK)
 	# Pressed ribs follow the plate's shape.
 	for x: float in ribs:
-		var path := [span[0]]
+		var start: float = maxf(span[0], notch + 0.06) if x > -0.05 else span[0]
+		var path := [start]
 		for s in sections:
-			if s[0] > span[0] + 0.02 and s[0] < span[1] - 0.02:
+			if s[0] > start + 0.02 and s[0] < span[1] - 0.02:
 				path.append(s[0])
 		path.append(span[1])
 		for i in path.size() - 1:
@@ -415,7 +364,8 @@ func _plate(b: MeshBuilder, sections: Array, ribs: Array, span: Array) -> void:
 				b.quad("plate", c - w, c + w, c + Vector3(t.x, t.y, 0), c + Vector3(-t.x, t.y, 0), Vector3.BACK)
 	for z: float in [span[0] + 0.03, span[1] - 0.03]:
 		for side in [1.0, -1.0]:
-			_bolt(b, Vector3((sections[1][2] - 0.045) * side, _plate_y(sections, z), z))
+			var along := maxf(z, notch + 0.05) if side > 0.0 else z
+			_bolt(b, Vector3((sections[1][2] - 0.045) * side, _plate_y(sections, along), along))
 
 
 func _plate_y(sections: Array, z: float) -> float:
@@ -434,25 +384,30 @@ func _bolt(b: MeshBuilder, at: Vector3) -> void:
 
 const DECAL_LIFT := 0.002   ## Just under the door shut lines and handles.
 
-func build_decal(kind: String) -> ArrayMesh:
+## `hood` picks the part that lies on the hood, which moves with it, or the rest.
+func build_decal(kind: String, hood: bool, door := false) -> ArrayMesh:
 	var b := MeshBuilder.new()
 	match kind:
 		"stripes":
-			_hood_stripes(b)
+			_hood_stripes(b, hood)
 		"retro":
 			_retro_stripes(b)
 		"ridge":
 			_ridgeline(b)
 		"hood":
 			_hood_panel(b)
-	return b.commit(materials)
+	# What's on the driver's door opens with it.
+	var on_door := b.take(_door_planes())
+	return (on_door if door else b).commit(materials, 0.17)
 
 
 ## Two stripes over the hood and roof, each with a thin line beside it.
-func _hood_stripes(b: MeshBuilder) -> void:
+func _hood_stripes(b: MeshBuilder, hood: bool) -> void:
 	for side in [1.0, -1.0]:
 		for band in [["decal", 0.07, 0.235], ["decal_soft", 0.255, 0.275]]:
-			_on_hood(b, band[0], [Vector2(band[1], NOSE_Z + RAKE + 0.012), Vector2(band[2], NOSE_Z + RAKE + 0.012), Vector2(band[2], -0.715), Vector2(band[1], -0.715)], side)
+			if hood:
+				_on_hood(b, band[0], [Vector2(band[1], NOSE_Z + RAKE + 0.012), Vector2(band[2], NOSE_Z + RAKE + 0.012), Vector2(band[2], HOOD_BACK - 0.01), Vector2(band[1], HOOD_BACK - 0.01)], side)
+				continue
 			var y := ROOF_Y + DECAL_LIFT
 			b.quad(band[0], Vector3(band[1] * side, y, ROOF_FRONT_Z), Vector3(band[2] * side, y, ROOF_FRONT_Z), Vector3(band[2] * side, y, ROOF_REAR_Z), Vector3(band[1] * side, y, ROOF_REAR_Z), Vector3.UP)
 			# Down the tailgate, above the bumper.

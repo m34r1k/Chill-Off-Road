@@ -27,6 +27,10 @@ static func burst(parent: Node, at: Vector3, kind: String, push: Vector3, color 
 			_puffs(parent, at, direction, Color(color.lightened(0.15), 0.45), roundi(6 * strength), 1.2)
 		"cactus":
 			_spray(parent, at, direction, "chip", color, roundi(14 * strength), Vector2(1.5, 4.0), Vector2(0.05, 0.1), 50.0)
+		"tire":
+			# The air blows dust and scraps of rubber out from under the rim.
+			_spray(parent, at, direction + Vector3.UP * 0.3, "chip", Color(0.12, 0.12, 0.12), roundi(18 * strength), Vector2(2.0, 5.5), Vector2(0.02, 0.055), 45.0)
+			_puffs(parent, at, direction, Color(color.lightened(0.35), 0.55), roundi(12 * strength), 0.9)
 		"paint":
 			_spray(parent, at, -direction, "chip", color, roundi(8 * strength), Vector2(1.0, 3.0), Vector2(0.03, 0.07), 60.0)
 

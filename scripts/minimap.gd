@@ -103,6 +103,6 @@ func _draw_frame() -> void:
 	c.draw_colored_polygon(shadow, SHADOW)
 	c.draw_colored_polygon(shape, accent)
 	# North marker riding round the rim.
-	var north := middle + Vector2.UP.rotated(_turn()) * (radius - (32.0 * size.x / BASE_SIZE if Settings.read("speedo_on") else 4.0))
+	var north := middle + Vector2.UP.rotated(_turn()) * (radius - (32.0 * size.x / BASE_SIZE if Settings.read("speedo_on") else 18.0))
 	c.draw_circle(north, 11.0, Color(BACKGROUND, 0.92), true, -1.0, true)
 	c.draw_string(ThemeDB.fallback_font, north + Vector2(-10, 5.5), "N", HORIZONTAL_ALIGNMENT_CENTER, 20, 15, accent)

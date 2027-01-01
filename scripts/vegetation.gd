@@ -205,7 +205,7 @@ static func make_fallen_tree(prop: int, xform: Transform3D, variant := 0) -> Nod
 	var shape := PropLibrary.collision(prop, variant)
 	if not shape.is_empty():
 		var body := StaticBody3D.new()
-		body.set_meta("fallen", true)
+		body.set_meta("fallen", prop)
 		var collider := CollisionShape3D.new()
 		collider.shape = shape[0]
 		collider.transform = xform * shape[1]

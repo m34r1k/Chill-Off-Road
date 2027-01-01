@@ -2,7 +2,8 @@ class_name Car
 extends RigidBody3D
 ## Raycast-suspension off-roader. Reads the pedals and steering, asks the
 ## Drivetrain what the engine delivers, then lets each Wheel child push the
-## body. All four wheels are driven (4x4).
+## body. All four wheels are driven (4x4): the two axles turn together, and each
+## has a differential that decides how its two wheels share the work.
 
 @export_group("Pedals")
 @export var brake_force := 13500.0
@@ -16,23 +17,33 @@ extends RigidBody3D
 @export var air_drag := 0.72         ## Of a tall, square car (N per (m/s)²).
 
 @export_group("Recovery")
-@export var flip_recover_delay := 2.0 ## Seconds upside-down before the car rights itself.
-@export var recover_height := 1.5
+@export var flip_recover_delay := 2.0 ## Seconds upside-down before the car rights itself (Chill mode only).
+@export var recover_height := 1.2
 @export var kill_height := -60.0
 
-var wheels: Array[Wheel] = []
+signal low_switched(worked: bool)              ## The player reached for low range.
+signal diff_switched(axle: int, worked: bool)  ## The player reached for a diff lock.
+
+var wheels: Array[Wheel] = []    ## Front left, front right, rear left, rear right.
 var spawn_transform := Transform3D.IDENTITY
 var surface_grip := 1.0 ## Multiplies tyre grip; weather lowers it slightly when wet.
 var distance_driven := 0.0 ## Metres driven on the ground this session.
 var power := 1.0           ## Engine health: 1 = fine, 0 = the engine has died.
 var drivetrain := Drivetrain.new()
-var wrecked := false       ## Done for: no driving, and R asks for a fresh car instead.
+var wrecked := false       ## Done for: no driving until it has been repaired.
+
+## Where the pedals and the handbrake are, for the interior (0..1).
+var gas_pedal := 0.0
+var brake_pedal := 0.0
+var handbrake_pulled := false
 
 var _steer := 0.0
 var _throttle := 0.0
 var _last_speed := 0.0
 var _gaining := 0.0                 # Forward acceleration, smoothed (m/s²).
 var _flipped_time := 0.0
+var _weight := Vector3.ZERO            # Where the weight is while the car is on its wheels.
+var _tires: Array[CollisionShape3D] = []  # Solid only while it's rolling over.
 var _recovering := false
 var _headlights_on := false
 var _recover_tween: Tween
@@ -43,6 +54,13 @@ var _brake_glow := 0.0
 @onready var _lamp_material := ($HeadlightL as MeshInstance3D).get_active_material(0) as StandardMaterial3D
 @onready var _tail_material := ($TailLights as MeshInstance3D).get_active_material(0) as StandardMaterial3D
 
+
+## The weight sits low, for good handling. That low, the car would also roll back
+## onto its wheels from any side, so once it's over this far (as the cosine of the
+## angle: about 55 degrees, and fully by 80) the weight moves up to here (m).
+const TIPS_FROM := 0.57
+const TIPS_BY := 0.17
+const TIPPED_WEIGHT := 0.05
 
 ## Furthest the front wheels turn at each speed: [m/s, degrees]. Any more and
 ## they'd only slide.
@@ -58,6 +76,15 @@ func _ready() -> void:
 	for child in get_children():
 		if child is Wheel:
 			wheels.append(child)
+			var tire := CollisionShape3D.new()
+			tire.shape = CylinderShape3D.new()
+			tire.shape.radius = child.radius * 0.97
+			tire.shape.height = child.width
+			tire.rotation.z = PI * 0.5
+			tire.disabled = true
+			_tires.append(tire)
+	for tire in _tires:
+		add_child(tire)
 	spawn_transform = global_transform
 	# Everything else can read what's fitted now that the wheels are known.
 	get_tree().call_group.call_deferred("settings", "apply_settings")
@@ -69,7 +96,8 @@ func apply_settings() -> void:
 	drivetrain.fit()
 	var plates: float = CarStyle.skid_plate_mass()
 	mass = STANDARD_MASS + drivetrain.mass + plates
-	center_of_mass = center_of_mass_offset + Vector3(0.0, 0.0, -1.1 * drivetrain.mass / mass)
+	_weight = center_of_mass_offset + Vector3(0.0, 0.0, -1.1 * drivetrain.mass / mass)
+	_tip()
 
 
 func _physics_process(delta: float) -> void:
@@ -90,7 +118,10 @@ func _physics_process(delta: float) -> void:
 	if Input.is_action_just_pressed("shift_down"):
 		drivetrain.shift(-1)
 	if Input.is_action_just_pressed("low_range"):
-		drivetrain.toggle_low(speed)
+		low_switched.emit(drivetrain.toggle_low(speed))
+	for axle in 2:
+		if Input.is_action_just_pressed("lock_front" if axle == 0 else "lock_rear"):
+			diff_switched.emit(axle, drivetrain.toggle_diff(axle))
 
 	# One pedal brakes when moving the other way, and drives otherwise.
 	var drive := 0.0
@@ -105,7 +136,10 @@ func _physics_process(delta: float) -> void:
 			braking = maxf(braking, back)
 		else:
 			drive -= back
-	if Input.is_action_pressed("handbrake"):
+	gas_pedal = absf(drive)
+	brake_pedal = braking
+	handbrake_pulled = Input.is_action_pressed("handbrake")
+	if handbrake_pulled:
 		braking = 1.0
 	var hold := accel < 0.05 and back < 0.05 and absf(speed) < 1.0
 
@@ -122,18 +156,26 @@ func _physics_process(delta: float) -> void:
 	# Part of the push goes into spinning up the flywheel along with the car.
 	var inertia := drivetrain.felt_inertia()
 	var radius := wheels[0].radius
-	var drive_per_wheel := torque / radius / wheels.size() * mass / (mass + inertia / (radius * radius))
+	var shares := _share_out(torque / radius * mass / (mass + inertia / (radius * radius)))
 	var brake_per_wheel := brake_force * braking / wheels.size()
 
 	# Steering gets gentler as speed rises.
 	var steer_input := 0.0 if wrecked else Input.get_axis("steer_left", "steer_right")
-	_steer = move_toward(_steer, steer_input, steer_speed * delta)
-	var steer_angle := deg_to_rad(_steering_lock(absf(speed))) * _steer
+	# Bent front wheels make it heavy, and it won't turn all the way.
+	var bend := (wheels[0].bent() + wheels[1].bent()) * 0.5
+	_steer = move_toward(_steer, steer_input, steer_speed * (1.0 - 0.6 * bend) * delta)
+	var steer_angle := deg_to_rad(_steering_lock(absf(speed))) * _steer * (1.0 - 0.35 * bend)
 
-	for wheel in wheels:
+	for i in wheels.size():
+		var wheel := wheels[i]
 		if wheel.steers:
 			wheel.rotation.y = -steer_angle
-		wheel.simulate(self, drive_per_wheel, brake_per_wheel, hold, drivetrain.spin_inertia() / wheels.size(), delta)
+		wheel.simulate(self, shares[i], brake_per_wheel, hold, 0.0 if hold else _scrub(i), drivetrain.spin_inertia() / wheels.size(), delta)
+		if not wheel.grounded and shares[i] == 0.0 and brake_per_wheel == 0.0:
+			wheel.turn_with(speed / radius, delta)
+	for axle in 2:
+		if drivetrain.diff_locked[axle]:
+			wheels[axle * 2].lock_to(wheels[axle * 2 + 1])
 
 	# Tail lights: soft when the headlights are on, bright while braking.
 	_brake_glow = move_toward(_brake_glow, 1.0 if braking > 0.05 else 0.0, delta * 10.0)
@@ -144,10 +186,56 @@ func _physics_process(delta: float) -> void:
 		distance_driven += Vector2(linear_velocity.x, linear_velocity.z).length() * delta
 
 	_check_flip(delta)
-	if Input.is_action_just_pressed("reset_car") and not wrecked:
-		recover()
 	if global_position.y < kill_height:
 		place(spawn_transform)
+
+
+## How hard each wheel is asked to push, out of `total` (N). The front and rear
+## axle get half each, and what one can't put down goes to the other. Within an
+## axle both wheels get the same, until the differential lets the one with more
+## grip take more. Whatever nothing can hold spins the wheels that gave up first.
+func _share_out(total: float) -> Array[float]:
+	var shares: Array[float] = [0.0, 0.0, 0.0, 0.0]
+	var wanted := absf(total)
+	var most := [0.0, 0.0]
+	for axle in 2:
+		var diff := drivetrain.diff(axle)
+		var a := wheels[axle * 2].holds
+		var b := wheels[axle * 2 + 1].holds
+		most[axle] = (minf(a, b) + minf(maxf(a, b), minf(a, b) * diff.holds + diff.preload if diff.holds < INF else INF)) * 0.97
+	var front := minf(wanted * 0.5, most[0])
+	var rear := minf(wanted - front, most[1])
+	front = minf(wanted - rear, most[0])
+	var spare := (wanted - front - rear) * 0.5
+	for axle in 2:
+		var push: float = front if axle == 0 else rear
+		var weak := axle * 2 if wheels[axle * 2].holds <= wheels[axle * 2 + 1].holds else axle * 2 + 1
+		var strong := axle * 4 + 1 - weak
+		shares[weak] = minf(push * 0.5, wheels[weak].holds * 0.97)
+		shares[strong] = push - shares[weak]
+		if drivetrain.diff_locked[axle]:
+			shares[weak] += spare * 0.5
+			shares[strong] += spare * 0.5
+		else:
+			shares[weak] += spare
+	if total < 0.0:
+		for i in shares.size():
+			shares[i] = -shares[i]
+	return shares
+
+
+## In a bend the outer wheel has farther to go. Tied together they can't, so the
+## two drag at each other and the car would rather go straight on.
+func _scrub(index: int) -> float:
+	var drag: float = drivetrain.diff(index / 2).drag
+	if drag == 0.0:
+		return 0.0
+	var own := wheels[index]
+	var other := wheels[index + 1 if index % 2 == 0 else index - 1]
+	if not own.grounded or not other.grounded:
+		return 0.0
+	var most := minf(own.holds, other.holds) * (0.75 if drag > 1000.0 else 0.25)
+	return clampf((other.ground_speed - own.ground_speed) * 0.5 * drag, -most, most)
 
 
 func _steering_lock(speed: float) -> float:
@@ -196,6 +284,7 @@ func place(xform: Transform3D) -> void:
 	global_transform = xform
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
+	_tip()
 	reset_physics_interpolation()
 
 
@@ -217,6 +306,7 @@ func recover() -> void:
 	if _recovering:
 		return
 	_recovering = true
+	_harden_tires(false)
 	freeze_mode = FREEZE_MODE_KINEMATIC
 	freeze = true
 	linear_velocity = Vector3.ZERO
@@ -233,12 +323,54 @@ func recover() -> void:
 	var ground_y := _ground_height_below(global_position)
 	var target_position := Vector3(global_position.x, ground_y + recover_height, global_position.z)
 	var from := global_transform
-	var to := Transform3D(Basis.looking_at(heading.normalized(), Vector3.UP), target_position)
+	var to := _beside_things(Transform3D(Basis.looking_at(heading.normalized(), Vector3.UP), target_position))
 
 	_recover_tween = create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
 	_recover_tween.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	_recover_tween.tween_method(func(t: float) -> void: global_transform = from.interpolate_with(to, t), 0.0, 1.0, 1.4)
 	_recover_tween.tween_callback(_end_recover)
+
+
+## Shifts a spot sideways until the car fits there. A nose that was wrapped round
+## a tree would otherwise be whole again inside the trunk, and get thrown out of it.
+func _beside_things(spot: Transform3D) -> Transform3D:
+	var box := BoxShape3D.new()
+	box.size = Vector3(1.9, 0.7, 4.1)
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = box
+	query.exclude = [get_rid()]
+	for attempt in 8:
+		query.transform = spot
+		# Pairs of points: how deep the car is in something, and where it would be out.
+		var points := get_world_3d().direct_space_state.collide_shape(query, 16)
+		var out := Vector3.ZERO
+		for i in range(0, points.size(), 2):
+			var push := points[i + 1] - points[i]
+			push.y = 0.0
+			if push.length() > out.length():
+				out = push
+		if out.length() < 0.005:
+			break
+		spot.origin += out + out.normalized() * 0.03
+	return _along_ground(spot)
+
+
+## Tilts a spot to match the ground there, so that on a slope the car comes down
+## on all four wheels rather than tipping over.
+func _along_ground(spot: Transform3D) -> Transform3D:
+	var feet: Array[Vector3] = []
+	for wheel in wheels:
+		var foot := spot * Vector3(wheel.position.x, 0.0, wheel.position.z)
+		feet.append(Vector3(foot.x, _ground_height_below(foot), foot.z))
+	# Front left, front right, rear left, rear right: the two diagonals span the ground.
+	var up := (feet[1] - feet[2]).cross(feet[0] - feet[3]).normalized()
+	if up.y < 0.0:
+		up = -up
+	if up.y > 0.7:
+		spot.basis = Basis.looking_at((-spot.basis.z).slide(up).normalized(), up)
+	spot.origin.y = (feet[0].y + feet[1].y + feet[2].y + feet[3].y) * 0.25
+	spot.origin += spot.basis.y * recover_height
+	return spot
 
 
 func _end_recover() -> void:
@@ -250,14 +382,39 @@ func _end_recover() -> void:
 	_recovering = false
 
 
+## In Real mode a car that has gone over stays there, lying on its side or roof.
+func _tip() -> void:
+	var tipped := 0.0 if Settings.chill() else smoothstep(TIPS_FROM, TIPS_BY, global_basis.y.y)
+	var weight := Vector3(_weight.x, lerpf(_weight.y, TIPPED_WEIGHT, tipped), _weight.z)
+	if center_of_mass.distance_to(weight) > 0.01 or (tipped == 0.0 and center_of_mass != weight):
+		center_of_mass = weight
+	_harden_tires(tipped > 0.0)
+
+
+## Normally the wheels are only rays. To lie on its side the car needs real ones.
+func _harden_tires(on: bool) -> void:
+	for i in _tires.size():
+		if _tires[i].disabled == on:
+			_tires[i].disabled = not on
+			if on:
+				_tires[i].position = wheels[i].hub().origin
+
+
+## In Chill mode a flipped car turns itself over. In Real mode it stays as it
+## fell until the player rights it, and is only told how.
 func _check_flip(delta: float) -> void:
+	_tip()
 	if wrecked:
 		return
 	var upright := global_basis.y.dot(Vector3.UP)
 	if upright < 0.3 and linear_velocity.length() < 3.0:
+		var before := _flipped_time
 		_flipped_time += delta
 		if _flipped_time > flip_recover_delay:
-			recover()
+			if Settings.chill():
+				recover()
+			elif before <= flip_recover_delay:
+				get_tree().call_group("hud", "tell", ["Flipped over. R / Y repairs the car and sets it upright."], Settings.accent())
 	else:
 		_flipped_time = 0.0
 

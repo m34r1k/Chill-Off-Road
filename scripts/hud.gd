@@ -3,7 +3,7 @@ extends CanvasLayer
 ## What's on screen while driving: one dial with the map, speed and engine speed,
 ## and an optional info card. The player picks which are shown, how big they are and
 ## where they sit, either in the Esc menu or by dragging them (arranging mode).
-## Also a controls hint that fades away, and the numbers for the Debug tab.
+## Also short notices, and the numbers for the Debug tab.
 
 signal arranging_finished
 
@@ -12,12 +12,6 @@ signal arranging_finished
 @export var atmosphere_path: NodePath
 @export var map_path: NodePath
 
-const CONTROLS_TEXT := """Drive  W / S   or   RT / LT
-Steer  A / D   or   left stick
-Look  mouse   or   right stick      Zoom  wheel   or   D-pad
-Handbrake  Space / A      Reset car  R / Y
-Shift (manual)  Q / E   or   LB / RB      Low range  F / X
-Map  M / Back      Menu  Esc / Start"""
 const ARRANGE_TEXT := """Drag to move      Wheel to resize      Esc when you're done
 Controller:  left stick moves      LB / RB picks      LT / RT resizes      B when you're done"""
 
@@ -38,7 +32,13 @@ const TICKS := 26
 const TICKS_FROM := -PI + 0.3
 const TICKS_TO := -0.3
 const RED_TICKS := 4                   ## The last of the engine's ticks: past its redline.
-const TICKS_ROOM := 20.0               ## What the outer ones need round the circle (px).
+const RING := 30.0                     ## How wide the ring round the map is. The engine's ticks end at its edge (px).
+const DIAL_ROOM := 34.0                ## What the ring and the number on it need round the map (px).
+## The signs on the ring: where the first one on each side sits (below level),
+## how far apart they are (radians), and how big a lit one is (px).
+const SIGNS_FROM := -0.02
+const SIGNS_APART := 0.255
+const SIGN_SIZE := 13.5
 const HOT := Color(0.95, 0.36, 0.28)
 
 const COMPASS := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
@@ -56,9 +56,11 @@ var _pieces := {}            # name -> Control
 var _minimap: Minimap
 var _dial: Control           # Drawn over the map.
 var _full_speed := 40.0      # Where the speed ticks end (m/s).
-var _hint: Label
 var _debug_panel: PanelContainer
 var _debug: Label
+var _notice: PanelContainer  # A few words about something that just happened.
+var _notice_text: Label
+var _notice_fade: Tween
 var _arrange: Control        # Outlines and help, only while arranging.
 var _digits: SystemFont
 var _info_rows := []         # [[label, value]] shown on the info card.
@@ -89,9 +91,12 @@ func _ready() -> void:
 	_pieces["info"] = _blank(_root)
 	_pieces["info"].draw.connect(_draw_info)
 
-	_build_hint()
 	_build_debug()
+	_build_notice()
 	add_to_group("settings")
+	add_to_group("hud")
+	_car.diff_switched.connect(_on_diff_switched)
+	_car.low_switched.connect(_on_low_switched)
 	_arrange = _blank(self)
 	_arrange.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_arrange.visible = false
@@ -103,23 +108,6 @@ func _blank(parent: Node) -> Control:
 	control.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(control)
 	return control
-
-
-func _build_hint() -> void:
-	_hint = Label.new()
-	_hint.text = CONTROLS_TEXT
-	_hint.add_theme_font_size_override("font_size", 18)
-	_hint.add_theme_color_override("font_color", Color(1, 1, 1, 0.9))
-	_hint.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.55))
-	_hint.add_theme_constant_override("outline_size", 6)
-	_hint.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	_hint.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_hint.offset_left = 24.0
-	_hint.offset_bottom = -24.0
-	add_child(_hint)
-	var fade := create_tween()
-	fade.tween_interval(8.0)
-	fade.tween_property(_hint, "modulate:a", 0.0, 2.0)
 
 
 func _build_debug() -> void:
@@ -141,11 +129,69 @@ func _build_debug() -> void:
 	_debug_panel.add_child(_debug)
 
 
+func _build_notice() -> void:
+	_notice = PanelContainer.new()
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(BACKGROUND, 0.82)
+	style.set_corner_radius_all(10)
+	style.content_margin_left = 18.0
+	style.content_margin_right = 18.0
+	style.content_margin_top = 9.0
+	style.content_margin_bottom = 10.0
+	_notice.add_theme_stylebox_override("panel", style)
+	_notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_notice.modulate.a = 0.0
+	add_child(_notice)
+	_notice_text = Label.new()
+	_notice_text.add_theme_font_size_override("font_size", 17)
+	_notice_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_notice.add_child(_notice_text)
+
+
+## Shows a few short lines at the top for a moment.
+func tell(lines: PackedStringArray, color: Color) -> void:
+	hush()
+	_notice_text.text = "\n".join(lines)
+	_notice_text.add_theme_color_override("font_color", color)
+	_notice.modulate.a = 1.0
+	_notice_fade = create_tween().set_pause_mode(Tween.TWEEN_PAUSE_STOP)
+	_notice_fade.tween_interval(1.6 + 1.5 * lines.size())
+	_notice_fade.tween_property(_notice, "modulate:a", 0.0, 0.8)
+
+
+func hush() -> void:
+	if _notice_fade:
+		_notice_fade.kill()
+	_notice.modulate.a = 0.0
+
+
+func _on_low_switched(worked: bool) -> void:
+	if not worked:
+		tell(["Nearly stop to change the range."], INK)
+	elif _car.drivetrain.low:
+		tell(["Low range on"], Settings.accent())
+	else:
+		tell(["Low range off"], INK)
+
+
+func _on_diff_switched(axle: int, worked: bool) -> void:
+	var which := "front" if axle == 0 else "rear"
+	if not worked:
+		tell(["There's no %s locker. Fit one under Tuning, Gearbox." % which], INK)
+	elif _car.drivetrain.diff_locked[axle]:
+		tell(["%s differential locked" % which.capitalize()], Settings.accent())
+	else:
+		tell(["%s differential open" % which.capitalize()], INK)
+
+
 func _process(delta: float) -> void:
 	var driving := not get_tree().paused
+	_notice.visible = driving and not _map.is_open()
+	if _notice.modulate.a > 0.0:
+		_notice.size = _notice.get_combined_minimum_size()
+		_notice.position = Vector2(roundf((_root.size.x - _notice.size.x) * 0.5), 28.0)
 	_root.visible = not _map.is_open()
 	_root.modulate.a = 1.0 if arranging else float(Settings.read("hud_opacity"))
-	_hint.visible = driving and Settings.read("controls_hint")
 	_debug_panel.visible = driving and Settings.read("debug_overlay")
 	if _debug_panel.visible:
 		var lines := PackedStringArray()
@@ -184,7 +230,7 @@ func _size_of(piece: String) -> Vector2:
 	var k := _scale(piece)
 	match piece:
 		"minimap":
-			return Vector2.ONE * roundf((Minimap.BASE_SIZE + TICKS_ROOM * 2.0) * k)
+			return Vector2.ONE * roundf((Minimap.BASE_SIZE + DIAL_ROOM * 2.0) * k)
 	return (Vector2(210.0, 20.0 + 25.0 * _info_rows.size()) * k).round()
 
 
@@ -197,7 +243,7 @@ func _layout() -> void:
 			continue
 		control.size = _size_of(piece)
 		if piece == "minimap":
-			_minimap.position = Vector2.ONE * roundf(TICKS_ROOM * _scale(piece))
+			_minimap.position = Vector2.ONE * roundf(DIAL_ROOM * _scale(piece))
 			_minimap.size = control.size - _minimap.position * 2.0
 		var place := clampi(Settings.read(piece + "_place"), 0, FREE)
 		if place == FREE:
@@ -366,10 +412,11 @@ func _draw_card(c: Control, k: float) -> void:
 	c.draw_style_box(style, Rect2(Vector2.ZERO, c.size))
 
 
-## One circle for everything: the map inside it, ticks outside the rim for how
-## fast the engine turns, ticks inside it for how fast the car goes. They light
-## up from left to right. The engine's end in a red section that starts exactly
-## at its redline, and can always be seen.
+## One circle for everything: the map in the middle, and a ring round it. Ticks
+## on the ring's edge show how fast the engine turns, ticks inside the map's rim
+## how fast the car goes. They light up from left to right. The engine's end in a
+## red section that starts exactly at its redline, and can always be seen. Below
+## them the ring carries the signs.
 func _draw_dial() -> void:
 	var c := _dial
 	var k := _scale("minimap")
@@ -380,7 +427,10 @@ func _draw_dial() -> void:
 	var map: bool = Settings.read("minimap_on")
 	if not map:
 		c.draw_circle(middle, radius, Color(BACKGROUND, 0.72), true, -1.0, true)
-		c.draw_arc(middle, radius - 1.5 * k, 0.0, TAU, 96, Color(INK, 0.35), 1.5 * k, true)
+		c.draw_arc(middle, radius - 4.0 * k, 0.0, TAU, 96, Color(INK, 0.35), 1.5 * k, true)
+	var edge := radius + RING * k
+	c.draw_arc(middle, radius + RING * 0.5 * k, 0.0, TAU, 128, Color(BACKGROUND, 0.84), RING * k, true)
+	c.draw_arc(middle, edge, 0.0, TAU, 128, Color(INK, 0.35), 1.5 * k, true)
 	if Settings.read("speedo_on"):
 		# Something dark behind the inner ticks, so they show on snow as well.
 		if map:
@@ -392,24 +442,19 @@ func _draw_dial() -> void:
 			var out := Vector2.from_angle(lerpf(TICKS_FROM, TICKS_TO, t))
 			var rpm_lit := clampf(turned * TICKS - i, 0.0, 1.0)
 			var red := i >= TICKS - RED_TICKS
-			_tick(c, middle + out * (radius + 4.0 * k), middle + out * (radius + 15.0 * k), HOT if red else INK, rpm_lit, k, true, 0.65 if red else 0.25)
-			_tick(c, middle + out * (radius - 17.0 * k), middle + out * (radius - 7.0 * k), accent, clampf(speed * TICKS - i, 0.0, 1.0), k, false)
+			_tick(c, middle + out * (edge - 15.0 * k), middle + out * edge, HOT if red else INK, rpm_lit, k, 0.65 if red else 0.25)
+			_tick(c, middle + out * (radius - 17.0 * k), middle + out * (radius - 7.0 * k), accent, clampf(speed * TICKS - i, 0.0, 1.0), k)
 		# The red section's outer edge.
 		var step := (TICKS_TO - TICKS_FROM) / (TICKS - 1)
 		var red_from := TICKS_TO - step * (RED_TICKS - 0.6)
-		c.draw_arc(middle, radius + 17.0 * k, red_from - 0.01, TICKS_TO + step * 0.25, 16, Color(BACKGROUND, 0.75), 5.0 * k, true)
-		c.draw_arc(middle, radius + 17.0 * k, red_from, TICKS_TO + step * 0.2, 16, HOT, 2.6 * k, true)
+		c.draw_arc(middle, edge, red_from, TICKS_TO + step * 0.2, 16, HOT, 2.6 * k, true)
+	_draw_signs(c, middle, radius + RING * 0.5 * k, k)
 	if Settings.read("speedo_number"):
-		_draw_number(c, middle + Vector2(0.0, radius if map else 0.0), k)
-	_draw_lamps(c, middle + Vector2(0.0, radius - 30.0 * k if map else 44.0 * k), k)
+		_draw_number(c, middle + Vector2(0.0, radius + RING * 0.5 * k if map else 0.0), k)
 
 
-## Dim until it's its turn, then bright. Outside the rim there can be anything
-## behind it, so those get a dark edge.
-func _tick(c: Control, from: Vector2, to: Vector2, color: Color, lit: float, k: float, edge: bool, dim := 0.25) -> void:
-	if edge:
-		var past := (to - from).normalized() * 1.2 * k
-		c.draw_line(from - past, to + past, Color(BACKGROUND, 0.75), 5.4 * k, true)
+## Dim until it's its turn, then bright.
+func _tick(c: Control, from: Vector2, to: Vector2, color: Color, lit: float, k: float, dim := 0.25) -> void:
 	c.draw_line(from, to, Color(color, lerpf(dim, 1.0, lit)), lerpf(2.2, 3.0, lit) * k, true)
 
 
@@ -438,23 +483,89 @@ func _draw_number(c: Control, at: Vector2, k: float) -> void:
 	c.draw_string(_digits, Vector2(x + 3.0 * k, at.y + 4.5 * k), Settings.speed_unit(), HORIZONTAL_ALIGNMENT_LEFT, -1, roundi(12.0 * k), Color(INK, 0.65))
 
 
-## Only there when there's something to say: low range is in, or the engine or
-## gearbox is getting worn.
-func _draw_lamps(c: Control, at: Vector2, k: float) -> void:
-	var lamps := []
-	if _car.drivetrain.low:
-		lamps.append(["LOW", Settings.accent()])
+## The signs on the ring, each in a place of its own. Faint while there's nothing
+## to say, a bright badge when there is. On the left what the player switches, on
+## the right what's wrong with the car.
+func _draw_signs(c: Control, middle: Vector2, along: float, k: float) -> void:
+	var drive := _car.drivetrain
+	var accent := Settings.accent()
+	var signs := [[0, -1, "low", accent if drive.low else Color.TRANSPARENT]]
+	for axle in 2:
+		# Only what's fitted can be switched.
+		if drive.diffs[axle] == Drivetrain.LOCKER:
+			signs.append([1 + axle, -1, "front" if axle == 0 else "rear", accent if drive.diff_locked[axle] else Color.TRANSPARENT])
 	var damage := get_tree().get_first_node_in_group("car_damage") as CarDamage
-	if damage:
-		for part in [["ENGINE", damage.engine], ["GEARBOX", damage.gearbox]]:
-			if part[1] < 0.5:
-				lamps.append([part[0], HOT if part[1] < 0.25 else Color(0.97, 0.72, 0.3)])
-	var size := roundi(11.0 * k)
-	for i in lamps.size():
-		var width := _digits.get_string_size(lamps[i][0], HORIZONTAL_ALIGNMENT_LEFT, -1, size).x + 12.0 * k
-		var y := at.y - (lamps.size() - 1 - i) * 18.0 * k
-		c.draw_rect(Rect2(at.x - width * 0.5, y - 8.0 * k, width, 15.0 * k), Color(BACKGROUND, 0.85))
-		c.draw_string(_digits, Vector2(at.x - width * 0.5, y + 3.5 * k), lamps[i][0], HORIZONTAL_ALIGNMENT_CENTER, width, size, lamps[i][1])
+	if damage and not Settings.chill():
+		var bent := 0.0
+		for wheel in _car.wheels:
+			bent = maxf(bent, 1.0 if wheel.is_flat() else wheel.bent())
+		signs.append([0, 1, "heat", _warning(damage.heat > 0.5, drive.limp)])
+		signs.append([1, 1, "engine", _warning(damage.engine < 0.85, damage.engine < 0.35)])
+		signs.append([2, 1, "gears", _warning(damage.gearbox < 0.85, damage.gearbox < 0.35)])
+		signs.append([3, 1, "wheels", _warning(bent > 0.12, bent > 0.5)])
+	for sign: Array in signs:
+		var angle: float = SIGNS_FROM + SIGNS_APART * sign[0]
+		var at := middle + Vector2(cos(angle) * sign[1], sin(angle)) * along
+		var on: bool = sign[3].a > 0.0
+		if on:
+			c.draw_circle(at, SIGN_SIZE * k, sign[3], true, -1.0, true)
+		_draw_sign(c, sign[2], at, k, BACKGROUND if on else Color(INK, 0.3), sign[3] if on else BACKGROUND)
+
+
+func _warning(wrong: bool, badly: bool) -> Color:
+	return Color.TRANSPARENT if not wrong else (HOT if badly else Color(0.97, 0.72, 0.3))
+
+
+## One sign, drawn in `ink` on a ground of `behind`.
+func _draw_sign(c: Control, sign: String, at: Vector2, k: float, ink: Color, behind: Color) -> void:
+	c.draw_set_transform(at, 0.0, Vector2.ONE * k)
+	match sign:
+		"low":
+			_sign_text(c, "LOW", at, 13, ink, k)
+		"front", "rear":
+			# An axle with its two wheels.
+			for side in [-1.0, 1.0]:
+				c.draw_rect(Rect2(side * 8.5 - 1.75, -5.5, 3.5, 11.0), ink)
+				c.draw_line(Vector2(side * 4.6, 0.0), Vector2(side * 8.0, 0.0), ink, 1.8, true)
+			_sign_text(c, "F" if sign == "front" else "R", at, 14, ink, k)
+		"heat":
+			# A thermometer in water.
+			c.draw_line(Vector2(0.0, -7.5), Vector2(0.0, 2.0), ink, 3.0, true)
+			c.draw_circle(Vector2(0.0, 2.5), 3.4, ink, true, -1.0, true)
+			for y in [-5.8, -2.6]:
+				c.draw_line(Vector2(1.5, y), Vector2(5.0, y), ink, 1.5, true)
+			for side in [-1.0, 1.0]:
+				c.draw_polyline(PackedVector2Array([Vector2(side * 5.0, 3.4), Vector2(side * 7.0, 4.6), Vector2(side * 9.0, 3.4)]), ink, 1.5, true)
+			c.draw_polyline(PackedVector2Array([Vector2(-6.0, 8.2), Vector2(-3.0, 7.2), Vector2(0.0, 8.2), Vector2(3.0, 7.2), Vector2(6.0, 8.2)]), ink, 1.5, true)
+		"engine":
+			c.draw_colored_polygon(PackedVector2Array([Vector2(-5.5, -3.5), Vector2(3.0, -3.5), Vector2(5.5, -1.0), Vector2(5.5, 5.5), Vector2(-2.0, 5.5), Vector2(-5.5, 2.5)]), ink)
+			c.draw_rect(Rect2(-3.5, -6.8, 6.0, 1.8), ink)
+			c.draw_rect(Rect2(-1.4, -5.5, 1.8, 2.5), ink)
+			c.draw_rect(Rect2(-9.0, -2.5, 1.8, 6.0), ink)
+			c.draw_rect(Rect2(-7.5, -0.4, 2.5, 1.8), ink)
+			c.draw_rect(Rect2(6.8, -1.5, 2.0, 7.0), ink)
+			c.draw_rect(Rect2(5.0, 1.0, 2.5, 1.8), ink)
+		"gears":
+			for i in 8:
+				var out := Vector2.from_angle(TAU * i / 8.0)
+				c.draw_line(out * 5.0, out * 8.8, ink, 3.2, true)
+			c.draw_circle(Vector2.ZERO, 6.4, ink, true, -1.0, true)
+			c.draw_circle(Vector2.ZERO, 2.8, Color(behind, 1.0), true, -1.0, true)
+		"wheels":
+			# A tire from the front, out of true.
+			c.draw_set_transform(at, 0.3, Vector2.ONE * k)
+			c.draw_rect(Rect2(-4.2, -8.0, 8.4, 16.0), ink)
+			for y in [-4.8, -1.6, 1.6, 4.8]:
+				c.draw_polyline(PackedVector2Array([Vector2(-4.2, y - 1.2), Vector2(0.0, y + 0.8), Vector2(4.2, y - 1.2)]), Color(behind, 1.0), 1.1, true)
+	c.draw_set_transform(Vector2.ZERO)
+
+
+## Letters in the middle of a sign, rendered at the size they end up so they're sharp.
+func _sign_text(c: Control, text: String, at: Vector2, size: int, ink: Color, k: float) -> void:
+	var fine := roundi(size * k)
+	var wide := _digits.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fine).x
+	c.draw_set_transform(Vector2.ZERO)
+	c.draw_string(_digits, at + Vector2(-wide * 0.5, fine * 0.33), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fine, ink)
 
 
 func _car_speed() -> float:
@@ -563,6 +674,8 @@ func debug_rows() -> Array:
 		var states := ["running", "failing", "wrecked"]
 		rows.append(["engine", "%d%%   %s%s" % [roundi(damage.engine * 100.0), states[damage.state], " (exploded)" if damage.exploded else ""]])
 		rows.append(["gearbox", "%d%%%s" % [roundi(damage.gearbox * 100.0), "   broken" if _car.drivetrain.broken else ""]])
+		rows.append(["heat", "%d%%   leak %d%%%s" % [roundi(damage.heat * 100.0), roundi(damage.leak * 100.0), "   overheated" if drive.limp else ""]])
+		rows.append(["bent", "FL %d%%   FR %d%%   RL %d%%   RR %d%%" % _car.wheels.map(func(wheel: Wheel) -> int: return roundi(wheel.bent() * 100.0))])
 		if not damage.hits.is_empty():
 			var hit: Dictionary = damage.hits.back()
 			rows.append(["last crash", "%s %s at %s   cost %.1f%%" % [hit.what, hit.where, Settings.speed_text(hit.kmh / 3.6), hit.cost * 100.0]])

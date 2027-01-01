@@ -14,12 +14,15 @@ func _ready() -> void:
 	_add("shift_up", [_key(KEY_E), _button(JOY_BUTTON_RIGHT_SHOULDER)])
 	_add("shift_down", [_key(KEY_Q), _button(JOY_BUTTON_LEFT_SHOULDER)])
 	_add("low_range", [_key(KEY_F), _button(JOY_BUTTON_X)])
+	_add("lock_front", [_key(KEY_1), _button(JOY_BUTTON_DPAD_LEFT)])
+	_add("lock_rear", [_key(KEY_2), _button(JOY_BUTTON_DPAD_RIGHT)])
 
 	# Camera (mouse look is handled directly by the camera)
 	_add("cam_left", [_axis(JOY_AXIS_RIGHT_X, -1.0)], 0.2)
 	_add("cam_right", [_axis(JOY_AXIS_RIGHT_X, 1.0)], 0.2)
 	_add("cam_up", [_axis(JOY_AXIS_RIGHT_Y, -1.0)], 0.2)
 	_add("cam_down", [_axis(JOY_AXIS_RIGHT_Y, 1.0)], 0.2)
+	_add("change_view", [_key(KEY_C), _button(JOY_BUTTON_RIGHT_STICK)])
 	_add("cam_zoom_in", [_button(JOY_BUTTON_DPAD_UP)])
 	_add("cam_zoom_out", [_button(JOY_BUTTON_DPAD_DOWN)])
 

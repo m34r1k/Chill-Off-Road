@@ -13,6 +13,8 @@ extends RefCounted
 signal shifted               ## A gear went in.
 signal blew_off              ## The turbo let its pressure go.
 signal popped                ## Unburnt fuel went off in the exhaust.
+signal missed                ## A damaged engine skipped a beat.
+signal slipped               ## A worn gearbox let go of its gear for a moment.
 
 const RPM := 60.0 / TAU      ## From radians per second.
 const EFFICIENCY := 0.88     ## What's left of the torque after all those gears.
@@ -51,6 +53,16 @@ const GEARBOXES := [
 const REVERSE := 3.6
 const LOW_RANGES := [["Standard", 2.7], ["Crawler", 4.0]]
 const SHIFT_STYLES := ["Calm", "Normal", "Sporty"]
+## What sits between the two wheels of an axle. `holds` is how much harder than the
+## wheel with the least grip the other one can push: an open differential gives both
+## the same, so one wheel in the air leaves its partner with next to nothing.
+const DIFFS := [
+	{"name": "Open", "holds": 1.15, "preload": 50.0, "drag": 0.0, "mass": 0.0},
+	{"name": "Limited slip", "holds": 2.5, "preload": 350.0, "drag": 700.0, "mass": 6.0},
+	{"name": "Locker", "holds": 1.15, "preload": 50.0, "drag": 0.0, "mass": 12.0},
+]
+const LOCKER := 2
+const LOCKED := {"name": "Locked", "holds": INF, "preload": 0.0, "drag": 9000.0}
 const MIN_GEARING := 0.75
 const MAX_GEARING := 1.3
 
@@ -64,6 +76,7 @@ var final := 4.1
 var low_ratio := 2.7
 var mass := 0.0                 ## Compared with the standard car (kg).
 var peak_torque := 360.0        ## Strongest pull, upgrades included (Nm).
+var diffs := [0, 0]             ## Which of DIFFS the front and the rear axle have.
 
 # --- What it's doing ---
 var rpm := 700.0
@@ -73,9 +86,12 @@ var throttle := 0.0             ## What the engine really gets: cut while shifti
 var effort := 0.0               ## How hard it's working, 0..1 (for the sound).
 var boost := 0.0                ## Turbo pressure, 0..1.
 var power := 1.0                ## 1 = healthy, 0 = dead.
-var wear := 0.0                 ## Of the gearbox: a worn one takes longer to shift.
+var roughness := 0.0            ## 0 = runs smoothly, 1 = misses beats all the time.
+var limp := false               ## Overheated: it protects itself until it has cooled down.
+var wear := 0.0                 ## Of the gearbox: shifts slowly, slips, and loses its top gears.
 var broken := false             ## The gearbox is in pieces: nothing reaches the wheels.
 var locked := false             ## Engine and wheels turn together, without slipping.
+var diff_locked := [false, false]  ## Front and rear, by the player.
 
 var _inertia := 0.2
 var _shift_time := 0.3
@@ -91,6 +107,8 @@ var _since_shift := 0.0
 var _limiter := 0.0
 var _resisting := 0.0           # Torque at the wheels that the ground takes up, smoothed.
 var _last_throttle := 0.0
+var _missing := 0.0             # Time left without a spark.
+var _slipping := 0.0            # Time left out of gear.
 
 
 func _init() -> void:
@@ -115,7 +133,10 @@ func fit() -> void:
 	final = engine.final * clampf(Settings.read("gearing"), MIN_GEARING, MAX_GEARING)
 	low_ratio = _chosen(LOW_RANGES, "low_range")[1]
 	_inertia = engine.inertia * (0.55 if Settings.read("flywheel") else 1.0)
-	mass = engine.mass + box.mass + [0.0, 18.0, 30.0][_boost_kind] + [0.0, -6.0, -14.0][_exhaust]
+	diffs = [clampi(Settings.read("diff_front"), 0, DIFFS.size() - 1), clampi(Settings.read("diff_rear"), 0, DIFFS.size() - 1)]
+	for axle in 2:
+		diff_locked[axle] = diff_locked[axle] and diffs[axle] == LOCKER
+	mass = DIFFS[diffs[0]].mass + DIFFS[diffs[1]].mass + engine.mass + box.mass + [0.0, 18.0, 30.0][_boost_kind] + [0.0, -6.0, -14.0][_exhaust]
 	peak_torque = 0.0
 	for r in range(1000, int(redline) + 1, 250):
 		peak_torque = maxf(peak_torque, full_torque(r))
@@ -179,6 +200,24 @@ func is_shifting() -> bool:
 	return _shifting > 0.0
 
 
+## The highest gear a worn gearbox still has.
+func top_gear() -> int:
+	return maxi(gears.size() - maxi(int((wear - 0.1) / 0.2 + 0.001), 0), mini(2, gears.size()))
+
+
+## The differential of an axle (0 front, 1 rear) as it's working right now.
+func diff(axle: int) -> Dictionary:
+	return LOCKED if diff_locked[axle] else DIFFS[diffs[axle]]
+
+
+## Locks or frees one. Only a locker can; returns whether anything happened.
+func toggle_diff(axle: int) -> bool:
+	if diffs[axle] != LOCKER:
+		return false
+	diff_locked[axle] = not diff_locked[axle]
+	return true
+
+
 ## The flywheel as the wheels feel it while they turn with the engine (kg m²).
 func felt_inertia() -> float:
 	return _inertia * ratio() * ratio() if locked else 0.0
@@ -194,7 +233,7 @@ func spin_inertia() -> float:
 func shift(by: int) -> void:
 	if automatic or broken or is_shifting() or gear < 1:
 		return
-	var to := clampi(gear + by, 1, gears.size())
+	var to := clampi(gear + by, 1, top_gear())
 	if to == gear or rpm * ratio(to) / ratio() > redline * 1.05 and locked:
 		return
 	_change(to)
@@ -227,6 +266,7 @@ func step(pedal: float, way: int, parked: bool, wheel_rate: float, ground_rate: 
 	throttle = pedal
 	if is_shifting():
 		throttle = minf(pedal, 0.15)
+	_suffer(pedal, delta)
 	_breathe(delta)
 	if _exhaust == 2 and _last_throttle > 0.6 and pedal < 0.2 and rpm > redline * 0.5:
 		popped.emit()
@@ -235,7 +275,7 @@ func step(pedal: float, way: int, parked: bool, wheel_rate: float, ground_rate: 
 	var omega := rpm / RPM
 	var total := ratio()
 	var turning := wheel_rate * total      # How fast the wheels would have the engine turn.
-	var open := parked or broken or power <= 0.0 or (is_shifting() and _shifting > _shift_length * (0.75 if automatic else 0.45))
+	var open := parked or broken or power <= 0.0 or _slipping > 0.0 or (is_shifting() and _shifting > _shift_length * (0.75 if automatic else 0.45))
 	var low_limit := idle / RPM * (1.02 if low or not automatic else 1.25)
 	if locked and (open or turning < low_limit):
 		locked = false
@@ -274,17 +314,33 @@ func step(pedal: float, way: int, parked: bool, wheel_rate: float, ground_rate: 
 	rpm = clampf(omega * RPM, 0.0, redline * 1.25)
 	effort = lerpf(effort, clampf(made / maxf(peak_torque, 1.0), 0.0, 1.0), 1.0 - exp(-14.0 * delta))
 
-	var torque := out * total * EFFICIENCY
+	# Worn clutches and gears let some of the pull slip away.
+	var torque := out * total * EFFICIENCY * (1.0 - 0.3 * wear)
 	_resisting = lerpf(_resisting, torque - gaining * car_mass * TIRE_RADIUS, 1.0 - exp(-3.0 * delta))
 	return torque
+
+
+## Damage makes itself felt: the engine misses beats, the gearbox lets go.
+func _suffer(pedal: float, delta: float) -> void:
+	_missing = maxf(_missing - delta, 0.0)
+	_slipping = maxf(_slipping - delta, 0.0)
+	if pedal < 0.1 or power <= 0.0:
+		return
+	if _missing <= 0.0 and randf() < (0.3 + 3.2 * roughness) * delta and roughness > 0.0:
+		_missing = randf_range(0.06, 0.1 + 0.22 * roughness)
+		missed.emit()
+	if _slipping <= 0.0 and wear > 0.2 and not broken and not is_shifting() and randf() < 0.45 * wear * pedal * delta:
+		_slipping = randf_range(0.25, 0.35 + 0.6 * wear)
+		locked = false
+		slipped.emit()
 
 
 ## What the engine gives right now: fuel burnt, less its own friction.
 func _engine_torque(amount: float, delta: float) -> float:
 	_limiter = maxf(_limiter - delta, 0.0)
-	if rpm > redline:
+	if rpm > (lerpf(idle, redline, 0.45) if limp else redline):
 		_limiter = 0.07
-	if _limiter > 0.0:
+	if _limiter > 0.0 or _missing > 0.0:
 		amount = 0.0
 	var friction := peak_torque * (0.05 + 0.022 * rpm / 1000.0)
 	if power <= 0.0:
@@ -318,7 +374,9 @@ func _choose_gear(pedal: float, ground_rate: float, gaining: float) -> void:
 	var up := _shift_point(pedal)
 	# Rolling downhill off the throttle, it stays in gear so the engine holds the car back.
 	var holding := pedal < 0.02 and gaining > 0.2
-	if gear < gears.size() and here > (redline * 0.95 if holding else up):
+	if gear > top_gear():
+		_change(top_gear())
+	elif gear < top_gear() and here > (redline * 0.95 if holding else up):
 		# Only if the next gear can still pull whatever the car is up against.
 		var next := here * ratio(gear + 1) / ratio()
 		var pull := full_torque(next) * maxf(pedal, 0.35) * ratio(gear + 1) * EFFICIENCY
@@ -335,6 +393,9 @@ func _choose_gear(pedal: float, ground_rate: float, gaining: float) -> void:
 func _shift_point(pedal: float) -> float:
 	var gentle: float = idle * [2.3, 2.7, 3.6][_style]
 	var hard: float = engine.shift_at * [0.68, 0.86, 1.0][_style]
+	if limp:
+		hard = minf(hard, lerpf(idle, redline, 0.4))
+		gentle = minf(gentle, hard)
 	return lerpf(gentle, hard, pow(pedal, [1.8, 1.3, 0.7][_style]))
 
 

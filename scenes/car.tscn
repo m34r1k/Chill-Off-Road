@@ -15,6 +15,11 @@
 [ext_resource type="ArrayMesh" path="res://models/extras/mud_flaps.res" id="13_flaps"]
 [ext_resource type="Script" path="res://scripts/car_style.gd" id="14_style"]
 [ext_resource type="Script" path="res://scripts/engine_sound.gd" id="15_sound"]
+[ext_resource type="Script" path="res://scripts/car_dents.gd" id="16_dents"]
+[ext_resource type="Script" path="res://scripts/engine_bay.gd" id="17_bay"]
+[ext_resource type="Script" path="res://scripts/car_interior.gd" id="18_interior"]
+[ext_resource type="Script" path="res://scripts/chassis.gd" id="19_chassis"]
+[ext_resource type="Script" path="res://scripts/tire_sound.gd" id="20_tires"]
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_body"]
 size = Vector3(1.7, 0.7, 3.9)
@@ -39,6 +44,7 @@ shape = SubResource("BoxShape3D_cabin")
 mesh = ExtResource("3_body")
 
 [node name="Cabin" type="MeshInstance3D" parent="."]
+cast_shadow = 0
 mesh = ExtResource("4_glass")
 
 [node name="Roof" type="MeshInstance3D" parent="."]
@@ -110,8 +116,23 @@ script = ExtResource("2_wheel")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.95, -0.2, 1.35)
 script = ExtResource("2_wheel")
 
+[node name="Dents" type="Node3D" parent="."]
+script = ExtResource("16_dents")
+
+[node name="Chassis" type="Node3D" parent="."]
+script = ExtResource("19_chassis")
+
+[node name="EngineBay" type="Node3D" parent="."]
+script = ExtResource("17_bay")
+
+[node name="Interior" type="Node3D" parent="."]
+script = ExtResource("18_interior")
+
 [node name="Style" type="Node3D" parent="."]
 script = ExtResource("14_style")
+
+[node name="TireSound" type="Node3D" parent="."]
+script = ExtResource("20_tires")
 
 [node name="EngineSound" type="Node3D" parent="."]
 script = ExtResource("15_sound")

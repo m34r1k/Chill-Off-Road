@@ -26,6 +26,7 @@ const REAR_GLASS_Z := 1.86
 const DECK_W := 0.80            ## Half-width of the flat top (bonnet, cabin base).
 const ROOF_W := 0.69            ## Half-width of the roof: the cabin tapers inward.
 const CABIN_BASE := BELT - 0.01
+const HOOD_BACK := -0.72        ## The hood's rear edge, where its hinges are.
 
 var materials := {}   ## Name -> Material, filled in by build_car.gd.
 
@@ -33,7 +34,8 @@ var materials := {}   ## Name -> Material, filled in by build_car.gd.
 # --- The body's surface ---------------------------------------------------------------
 
 ## Where cross-sections sit along the car: the nose, nine round each wheel arch,
-## the base of the windscreen, and the tail. [z, rake].
+## the back of the hood, the base of the windscreen, the rear window, and the tail.
+## [z, rake].
 func _body_stations() -> Array:
 	var stations := [[NOSE_Z, RAKE]]
 	var start := asin((SILL - ARCH_Y) / ARCH_RADIUS)   # where the arch meets the sill
@@ -42,7 +44,9 @@ func _body_stations() -> Array:
 			var a := lerpf(start, PI - start, k / 8.0)
 			stations.append([axle - ARCH_RADIUS * cos(a), 0.0])
 		if axle < 0.0:
+			stations.append([HOOD_BACK, 0.0])
 			stations.append([WINDSHIELD_Z, 0.0])
+	stations.append([REAR_GLASS_Z, 0.0])
 	stations.append([TAIL_Z, -RAKE])
 	return stations
 
@@ -87,6 +91,110 @@ func _side_bottom(z: float) -> float:
 		if d < ARCH_RADIUS:
 			y = maxf(y, ARCH_Y + sqrt(ARCH_RADIUS * ARCH_RADIUS - d * d))
 	return y
+
+
+# --- The cabin --------------------------------------------------------------------------
+
+## The flat side of the cabin with its three windows cut out, `lift` off its
+## surface (negative = inside), plus the edges of the holes if `reveal` is set.
+func _cabin_side(b: MeshBuilder, material: String, side: float, lift: float, facing: float, reveal := 0.0) -> void:
+	var out := Vector3(side * facing, 0.1, 0.0)
+	var at := func(z: float, y: float) -> Vector3: return _side_point(z, y, side, lift)
+	var windows := _side_windows()
+	var y0: float = windows[0][0].y
+	var y1: float = windows[0][2].y
+	for band in [[CABIN_BASE, y0], [y1, ROOF_Y]]:
+		b.quad(material, at.call(_a_pillar_z(band[0]), band[0]), at.call(_d_pillar_z(band[0]), band[0]),
+				at.call(_d_pillar_z(band[1]), band[1]), at.call(_a_pillar_z(band[1]), band[1]), out)
+	# The pillars, each from one window's edge to the next.
+	var low := [_a_pillar_z(y0)]
+	var high := [_a_pillar_z(y1)]
+	for window in windows:
+		low.append_array([window[0].x, window[1].x])
+		high.append_array([window[3].x, window[2].x])
+	low.append(_d_pillar_z(y0))
+	high.append(_d_pillar_z(y1))
+	for i in range(0, low.size(), 2):
+		b.quad(material, at.call(low[i], y0), at.call(low[i + 1], y0), at.call(high[i + 1], y1), at.call(high[i], y1), out)
+	if reveal > 0.0:
+		for window in windows:
+			_reveal(b, material, window.map(func(p: Vector2) -> Vector3: return _side_point(p.x, p.y, side, lift)),
+					window.map(func(p: Vector2) -> Vector3: return _side_point(p.x, p.y, side, lift + reveal)))
+
+
+## A frame: a quad with a smaller one cut out of it.
+func _frame(b: MeshBuilder, material: String, outer: Array, hole: Array, outward: Vector3) -> void:
+	for i in 4:
+		var k := (i + 1) % 4
+		b.quad(material, outer[i], outer[k], hole[k], hole[i], outward)
+
+
+## The edge of a hole through something thick, facing into the hole.
+func _reveal(b: MeshBuilder, material: String, near: Array, far: Array) -> void:
+	var middle := _centre(near)
+	for i in near.size():
+		var k := (i + 1) % near.size()
+		b.quad(material, near[i], near[k], far[k], far[i], middle - (near[i] + near[k]) * 0.5)
+
+
+func _windshield_quad() -> Array:
+	return [Vector3(-DECK_W, CABIN_BASE, WINDSHIELD_Z), Vector3(DECK_W, CABIN_BASE, WINDSHIELD_Z),
+			Vector3(ROOF_W, ROOF_Y, ROOF_FRONT_Z), Vector3(-ROOF_W, ROOF_Y, ROOF_FRONT_Z)]
+
+
+func _rear_window_quad() -> Array:
+	return [Vector3(DECK_W, CABIN_BASE, REAR_GLASS_Z), Vector3(-DECK_W, CABIN_BASE, REAR_GLASS_Z),
+			Vector3(-ROOF_W, ROOF_Y, ROOF_REAR_Z), Vector3(ROOF_W, ROOF_Y, ROOF_REAR_Z)]
+
+
+func _windshield_hole() -> Array:
+	return _inset(_windshield_quad(), 0.075, 0.045, 0.06)
+
+
+func _rear_window_hole() -> Array:
+	return _inset(_rear_window_quad(), 0.07, 0.05, 0.05)
+
+
+## Side windows as (z, y) outlines on the cabin side: front door, rear door, quarter.
+func _side_windows() -> Array:
+	var y0 := BELT + 0.05
+	var y1 := ROOF_Y - 0.055
+	return [
+		[Vector2(_a_pillar_z(y0) + 0.08, y0), Vector2(0.44, y0), Vector2(0.44, y1), Vector2(_a_pillar_z(y1) + 0.08, y1)],
+		[Vector2(0.56, y0), Vector2(1.30, y0), Vector2(1.30, y1), Vector2(0.56, y1)],
+		[Vector2(1.38, y0), Vector2(_d_pillar_z(y0) - 0.09, y0), Vector2(_d_pillar_z(y1) - 0.09, y1), Vector2(1.38, y1)],
+	]
+
+
+func _a_pillar_z(y: float) -> float:
+	return lerpf(WINDSHIELD_Z, ROOF_FRONT_Z, inverse_lerp(CABIN_BASE, ROOF_Y, y))
+
+
+func _d_pillar_z(y: float) -> float:
+	return lerpf(REAR_GLASS_Z, ROOF_REAR_Z, inverse_lerp(CABIN_BASE, ROOF_Y, y))
+
+
+# --- The driver's door ---------------------------------------------------------------------
+
+const Layout := preload("res://scripts/cabin_layout.gd")
+
+## The door's front edge above the belt line, alongside the windscreen pillar.
+func _door_front(y: float) -> float:
+	return maxf(_a_pillar_z(y) + 0.03, Layout.DOOR_FRONT)
+
+
+## What MeshBuilder.take() needs to cut the door out of the car's left side.
+func _door_planes() -> Array:
+	var slope := (ROOF_FRONT_Z - WINDSHIELD_Z) / (ROOF_Y - CABIN_BASE)
+	var forward := Vector3(0.0, slope, -1.0).normalized()
+	return [
+		Plane(Vector3.RIGHT, -0.5),
+		Plane(Vector3.FORWARD, -Layout.DOOR_FRONT),
+		Plane(Vector3.BACK, Layout.DOOR_BACK),
+		Plane(Vector3.DOWN, -Layout.DOOR_BOTTOM),
+		Plane(Vector3.UP, Layout.DOOR_TOP),
+		Plane(forward, forward.dot(Vector3(0.0, CABIN_BASE, WINDSHIELD_Z + 0.03))),
+	]
 
 
 # --- Helpers -----------------------------------------------------------------------
@@ -228,6 +336,41 @@ func _tube(b: MeshBuilder, material: String, path: Array, radius: float, sides :
 	_loft(b, material, rings)
 
 
+## A tube that bends smoothly through the points.
+func _hose(b: MeshBuilder, material: String, path: Array, radius: float, sides := 8) -> void:
+	_tube(b, material, _smooth(path, 4), radius, sides)
+
+
+func _smooth(path: Array, steps: int) -> Array:
+	var points := []
+	for i in path.size() - 1:
+		var before: Vector3 = path[maxi(i - 1, 0)]
+		var after: Vector3 = path[mini(i + 2, path.size() - 1)]
+		for k in steps:
+			points.append((path[i] as Vector3).cubic_interpolate(path[i + 1], before, after, float(k) / steps))
+	points.append(path[-1])
+	return points
+
+
+## Like _tube, but with a radius for each point of the path.
+func _pipe(b: MeshBuilder, material: String, path: Array, radii: Array, sides: int) -> void:
+	var rings := []
+	var across := Vector3.ZERO
+	for i in path.size():
+		var along := ((path[mini(i + 1, path.size() - 1)] as Vector3) - (path[maxi(i - 1, 0)] as Vector3)).normalized()
+		if i == 0:
+			across = along.cross(Vector3.UP if absf(along.y) < 0.9 else Vector3.RIGHT).normalized()
+		else:
+			across = (across - along * across.dot(along)).normalized()
+		var up := along.cross(across)
+		var ring := []
+		for k in sides:
+			var a := TAU * (k + 0.5) / sides
+			ring.append(path[i] + (across * cos(a) + up * sin(a)) * radii[i])
+		rings.append(ring)
+	_loft(b, material, rings)
+
+
 ## A box with its edges cut off, for cases, housings and anything soft.
 func _chamfer_box(b: MeshBuilder, material: String, centre: Vector3, size: Vector3, cut: float, basis := Basis.IDENTITY) -> void:
 	var h := size * 0.5
@@ -246,7 +389,7 @@ func _chamfer_box(b: MeshBuilder, material: String, centre: Vector3, size: Vecto
 
 ## Collects flat-shaded triangles per material and turns them into one mesh.
 class MeshBuilder:
-	var _tools := {}
+	var _faces := {}                 # Material -> corners, three to a triangle, wound to face out.
 	var _order: Array[String] = []
 
 	## Adds a triangle facing roughly `outward` (the winding is fixed to match).
@@ -254,17 +397,13 @@ class MeshBuilder:
 		var normal := (c - a).cross(b - a)
 		if normal.length_squared() < 1e-12:
 			return
-		normal = normal.normalized()
+		if not _faces.has(material):
+			_faces[material] = PackedVector3Array()
+			_order.append(material)
 		if normal.dot(outward) < 0.0:
-			var swap := b
-			b = c
-			c = swap
-			normal = -normal
-		var st := _tool(material)
-		st.set_normal(normal)
-		st.add_vertex(a)
-		st.add_vertex(b)
-		st.add_vertex(c)
+			_faces[material].append_array([a, c, b])
+		else:
+			_faces[material].append_array([a, b, c])
 
 	## A quad given as four corners in order round its edge.
 	func quad(material: String, a: Vector3, b: Vector3, c: Vector3, d: Vector3, outward: Vector3) -> void:
@@ -276,19 +415,101 @@ class MeshBuilder:
 		for i in range(1, points.size() - 1):
 			tri(material, points[0], points[i], points[i + 1], outward)
 
-	func commit(materials: Dictionary) -> ArrayMesh:
+	## Moves everything built so far.
+	func shift(by: Vector3) -> void:
+		for name in _order:
+			var corners: PackedVector3Array = _faces[name]
+			for i in corners.size():
+				corners[i] += by
+			_faces[name] = corners
+
+	## Cuts out whatever lies inside all of these planes (on the side they point
+	## away from) and returns it.
+	func take(planes: Array) -> MeshBuilder:
+		var taken := MeshBuilder.new()
+		for name in _order.duplicate():
+			var corners: PackedVector3Array = _faces[name]
+			_faces[name] = PackedVector3Array()
+			for i in range(0, corners.size(), 3):
+				var rest: Array = [corners[i], corners[i + 1], corners[i + 2]]
+				for plane: Plane in planes:
+					var inside := []
+					var outside := []
+					for k in rest.size():
+						var p: Vector3 = rest[k]
+						var q: Vector3 = rest[(k + 1) % rest.size()]
+						var dp := plane.distance_to(p)
+						var dq := plane.distance_to(q)
+						(inside if dp <= 0.0 else outside).append(p)
+						if dp * dq < 0.0:
+							var cut := p.lerp(q, dp / (dp - dq))
+							inside.append(cut)
+							outside.append(cut)
+					_add(name, outside)
+					rest = inside
+					if rest.size() < 3:
+						break
+				taken._add(name, rest)
+		return taken
+
+	## A convex polygon that's already wound the right way.
+	func _add(name: String, points: Array) -> void:
+		for i in range(1, points.size() - 1):
+			if (points[i + 1] - points[0]).cross(points[i] - points[0]).length_squared() < 1e-12:
+				continue
+			if not _faces.has(name):
+				_faces[name] = PackedVector3Array()
+				_order.append(name)
+			_faces[name].append_array([points[0], points[i], points[i + 1]])
+
+	## Everything from another builder as well.
+	func add(other: MeshBuilder) -> void:
+		for name in other._order:
+			if not _faces.has(name):
+				_faces[name] = PackedVector3Array()
+				_order.append(name)
+			_faces[name].append_array(other._faces[name])
+
+	## `finest` cuts faces up until no edge is longer than that (m). It looks the
+	## same, but gives a crash something to bend. 0 leaves them whole. Materials
+	## in `coarse` have a limit of their own.
+	func commit(materials: Dictionary, finest := 0.0, coarse := {}) -> ArrayMesh:
 		var mesh := ArrayMesh.new()
 		for name in _order:
-			var st: SurfaceTool = _tools[name]
+			if _faces[name].is_empty():
+				continue
+			var st := SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			var corners: PackedVector3Array = _faces[name]
+			for i in range(0, corners.size(), 3):
+				var normal := (corners[i + 2] - corners[i]).cross(corners[i + 1] - corners[i]).normalized()
+				st.set_normal(normal)
+				_cut(st, corners[i], corners[i + 1], corners[i + 2], coarse.get(name, finest))
 			st.index()
 			st.set_material(materials[name])
 			st.commit(mesh)
 		return mesh
 
-	func _tool(material: String) -> SurfaceTool:
-		if not _tools.has(material):
-			var st := SurfaceTool.new()
-			st.begin(Mesh.PRIMITIVE_TRIANGLES)
-			_tools[material] = st
-			_order.append(material)
-		return _tools[material]
+	## Halves the longest edge until they're all short enough. Neighbours always
+	## halve the edge they share at the same point, so no cracks open up.
+	func _cut(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, finest: float) -> void:
+		var ab := a.distance_squared_to(b)
+		var bc := b.distance_squared_to(c)
+		var ca := c.distance_squared_to(a)
+		var longest := maxf(ab, maxf(bc, ca))
+		if finest <= 0.0 or longest <= finest * finest:
+			st.add_vertex(a)
+			st.add_vertex(b)
+			st.add_vertex(c)
+		elif longest == ab:
+			var m := (a + b) * 0.5
+			_cut(st, a, m, c, finest)
+			_cut(st, m, b, c, finest)
+		elif longest == bc:
+			var m := (b + c) * 0.5
+			_cut(st, a, b, m, finest)
+			_cut(st, a, m, c, finest)
+		else:
+			var m := (c + a) * 0.5
+			_cut(st, a, b, m, finest)
+			_cut(st, m, b, c, finest)

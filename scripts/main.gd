@@ -29,6 +29,7 @@ func _ready() -> void:
 	_car.freeze = true
 	_camera.snap()
 	_atmosphere.view_distance = _world.view_distance()
+	(_car.get_node("Interior") as CarInterior).atmosphere = _atmosphere
 	_world.origin_shifted.connect(_on_origin_shifted)
 	_map.travel_requested.connect(_fast_travel)
 
@@ -84,4 +85,5 @@ func _arrive(target: Vector3, yaw: float) -> void:
 
 func _on_origin_shifted(offset: Vector3) -> void:
 	_car.shift_origin(offset)
+	(_car.get_node("EngineBay") as EngineBay).shift_origin(offset)
 	_camera.global_position -= offset

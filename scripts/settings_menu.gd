@@ -10,7 +10,7 @@ extends CanvasLayer
 @export var camera_path: NodePath
 
 const TABS := ["Sky", "Tuning", "General", "Interface", "Controls", "Debug"]
-const TUNING_PAGES := ["Engine", "Gearbox", "Wheels", "Body", "Paint"]
+const TUNING_PAGES := ["Engine", "Gearbox", "Wheels", "Body", "Paint", "Interior"]
 const PANEL_WIDTH := 600.0
 const CONTROL_WIDTH := 290.0
 const ACCENT := MapView.ACCENT
@@ -23,9 +23,11 @@ const BINDINGS := [
 	["Handbrake", "Space", "A"],
 	["Shift up and down (manual)", "E / Q", "RB / LB"],
 	["Low range (when nearly stopped)", "F", "X"],
-	["Reset car", "R", "Y"],
+	["Front locker, rear locker", "1, 2", "D-pad left, right"],
+	["Repair car, set it upright", "R", "Y"],
 	["Look around", "Mouse", "Right stick"],
-	["Zoom", "Mouse wheel", "D-pad"],
+	["Zoom", "Mouse wheel", "D-pad up, down"],
+	["Sit inside, or get out", "C", "Press right stick"],
 	["Turn the car (Tuning tab)", "Drag it", "Right stick"],
 	["Map and fast travel", "M", "Back"],
 	["Menu", "Esc", "Start"],
@@ -126,6 +128,7 @@ func _show_tab(index: int) -> void:
 	_scroll.scroll_vertical = 0
 	if TABS[index] == "Debug":
 		_update_debug()
+	apply_settings() # the notes may be about something changed on another tab
 	_show_car(TABS[index] == "Tuning")
 	var first := _first_control(_pages[index])
 	if first:
@@ -136,11 +139,21 @@ func _show_tab(index: int) -> void:
 
 
 ## While the car is being tuned, the camera shows it in the space beside the
-## panel and the rest of the screen is cleared.
+## panel and the rest of the screen is cleared. For the engine, the hood opens; for
+## the interior, the driver's door, unless the player is already sitting inside.
 func _show_car(on: bool) -> void:
+	var engine: bool = on and TUNING_PAGES[_tuning_page] == "Engine"
+	(_damage().get_car().get_node("EngineBay") as EngineBay).show_engine(engine)
+	_damage().clear_view(engine)
 	_hud.visible = not on
 	var taken := (MARGIN + PANEL_WIDTH) / get_viewport().get_visible_rect().size.x
-	_camera.show_car(on, clampf(taken, 0.0, 0.75), _atmosphere.darkness())
+	var cabin: bool = on and TUNING_PAGES[_tuning_page] == "Interior"
+	(_damage().get_car().get_node("Interior") as CarInterior).show_cabin(cabin and not _camera.inside)
+	_camera.show_car(on, clampf(taken, 0.0, 0.75), _atmosphere.darkness(), "engine" if engine else ("cabin" if cabin else ""))
+
+
+func _damage() -> CarDamage:
+	return get_tree().get_first_node_in_group("car_damage")
 
 
 func _first_control(node: Node) -> Control:
@@ -303,7 +316,9 @@ func _build_tuning(page: VBoxContainer) -> void:
 		_tuning_page = i
 		for k in parts.size():
 			parts[k].visible = k == i
-		_scroll.scroll_vertical = 0)
+		_scroll.scroll_vertical = 0
+		if _panel.visible and TABS[_tab] == "Tuning":
+			_show_car(true))
 	for i in buttons.size():
 		buttons[i].text = TUNING_PAGES[i]
 		parts[i].visible = i == _tuning_page
@@ -312,6 +327,7 @@ func _build_tuning(page: VBoxContainer) -> void:
 	_build_wheels(parts[2])
 	_build_body(parts[3])
 	_build_paint(parts[4])
+	_build_interior(parts[5])
 	_reset_button(page, "tuning", "Reset all tuning")
 
 
@@ -342,6 +358,22 @@ func _build_gearbox(page: VBoxContainer) -> void:
 	_note(page, 1, func() -> String: return "How far an automatic revs before it shifts up." if _bench.automatic else "Only matters with an automatic.")
 	_choices(page, "Low range", "low_range", Drivetrain.LOW_RANGES.map(func(option: Array) -> String: return option[0]))
 	_note(page, 2, func() -> String: return "%.1f times the pull, at walking pace. Put it in or out with F / X when you've nearly stopped." % _bench.low_ratio)
+	var diffs := Drivetrain.DIFFS.map(func(diff: Dictionary) -> String: return diff.name)
+	_choices(page, "Front differential", "diff_front", diffs)
+	_choices(page, "Rear differential", "diff_rear", diffs)
+	_note(page, 3, _diff_text)
+
+
+## What the differentials chosen do, in a few words.
+func _diff_text() -> String:
+	var front: int = Settings.read("diff_front")
+	var rear: int = Settings.read("diff_rear")
+	if front == Drivetrain.LOCKER or rear == Drivetrain.LOCKER:
+		var keys := "1 / D-pad left locks the front" if rear != Drivetrain.LOCKER else ("2 / D-pad right locks the rear" if front != Drivetrain.LOCKER else "Lock the front with 1 / D-pad left, the rear with 2 / D-pad right")
+		return keys + ". Both wheels then turn together, so one in the air doesn't stop you. Unlock it on firm ground, where it fights the steering."
+	if front + rear > 0:
+		return "Passes some of the pull to the wheel with more grip, all by itself. A wheel in the air still costs you most of it."
+	return "An open differential gives both wheels the same, so with one of them in the air the other hardly pulls."
 
 
 func _build_wheels(page: VBoxContainer) -> void:
@@ -359,6 +391,8 @@ func _build_body(page: VBoxContainer) -> void:
 	_stepper(page, "Skid plates", "skid_plates", CarStyle.names(CarStyle.SKID_PLATES))
 	_note(page, 2, func() -> String:
 		var plates: int = Settings.read("skid_plates")
+		if Settings.chill():
+			return "Only for looks in Chill mode, where nothing breaks."
 		if plates == 0:
 			return "Nothing between the rocks and the engine and gearbox."
 		return "Takes most of the blow when a rock hits the %s from below. Adds %s." % ["engine" if plates == 1 else "engine or gearbox", Settings.weight_text(CarStyle.skid_plate_mass())])
@@ -368,6 +402,20 @@ func _build_body(page: VBoxContainer) -> void:
 	var extras := _toggle_grid(page)
 	for extra in [["Spare wheel", "spare_wheel"], ["Rear ladder", "ladder"], ["Snorkel", "snorkel"], ["Mud flaps", "mud_flaps"]]:
 		_toggle(extras, extra[0], extra[1])
+	var mend := Button.new()
+	mend.text = "Repair the car"
+	mend.pressed.connect(func() -> void:
+		_damage().repair(false)
+		apply_settings())
+	page.add_child(mend)
+	_note(page, 1, func() -> String:
+		var damage := _damage()
+		if damage == null or not damage.is_damaged():
+			return "Nothing to repair."
+		var wrong := PackedStringArray(["Engine %d%%, gearbox %d%%. Takes out every dent." % [ceili(damage.engine * 100.0), ceili(damage.gearbox * 100.0)]])
+		for fault in damage.faults():
+			wrong.append(fault[2])
+		return "\n".join(wrong))
 
 
 func _build_paint(page: VBoxContainer) -> void:
@@ -377,6 +425,22 @@ func _build_paint(page: VBoxContainer) -> void:
 	_stepper(page, "Decal", "decal", CarStyle.names(CarStyle.DECALS))
 	_swatches(page, "Decal color", "decal_color", CarStyle.DECAL_COLORS)
 	_stepper(page, "Window tint", "tint", CarStyle.names(CarStyle.TINTS))
+
+
+## Each change turns the camera to what was changed (see OrbitCamera).
+func _build_interior(page: VBoxContainer) -> void:
+	_stepper(page, "Steering wheel", "cabin_wheel", CarStyle.names(CarInterior.WHEELS))
+	_stepper(page, "Seats", "cabin_seats", CarStyle.names(CarInterior.SEATS))
+	_swatches(page, "Upholstery", "seat_color", CarInterior.SEAT_COLORS)
+	_swatches(page, "Trim", "cabin_trim", CarInterior.TRIMS)
+	_stepper(page, "Shift knob", "shift_knob", CarStyle.names(CarInterior.KNOBS))
+	_swatches(page, "Dials", "dial_light", CarInterior.DIAL_LIGHTS)
+	_swatches(page, "Cabin light", "cabin_glow", CarInterior.GLOWS)
+	_stepper(page, "On the dash", "dash_item", CarStyle.names(CarInterior.DASH_ITEMS))
+	_stepper(page, "On the mirror", "charm", CarStyle.names(CarInterior.CHARMS))
+	var extras := _toggle_grid(page)
+	for extra in [["CB radio", "radio"], ["Coffee", "cup"], ["Camping gear", "cargo"]]:
+		_toggle(extras, extra[0], extra[1])
 
 
 ## Called whenever the player changes a setting.
@@ -441,16 +505,27 @@ func _draw_graph() -> void:
 
 ## What a tire pressure does, in a line or two.
 func _pressure_effect(psi: float) -> String:
+	if Settings.chill(): # tires can't pop
+		if psi < 25.0:
+			return "Soft: more grip and less sinking, but slower on firm ground, and the car sits lower."
+		if psi > 31.0:
+			return "Hard: rolls easily on firm ground, but sinks deeper and slips sooner."
 	if psi <= 17.0:
-		return "Very soft: grips well and sinks in less, but rolls heavily on firm ground, and the car sits lower."
+		return "Very soft: grips well and sinks in less, but rolls heavily on firm ground. Shrugs off sharp rocks, but a hard landing can burst it."
 	if psi < 25.0:
-		return "Soft: a little more grip and less sinking. Slower on firm ground."
+		return "Soft: a little more grip and less sinking, but slower on firm ground. Better over sharp rocks, worse in hard landings."
 	if psi <= 31.0:
 		return "Standard: a bit of everything."
-	return "Hard: rolls easily on firm ground, but sinks deeper and slips sooner."
+	return "Hard: rolls easily and takes hard landings, but sinks deeper, slips sooner, and sharp rocks cut it more easily."
 
 
 func _build_general(page: VBoxContainer) -> void:
+	_section(page, "Mode")
+	_choices(page, "Difficulty", "mode", Settings.MODES)
+	_note(page, 2, func() -> String:
+		if Settings.chill():
+			return "Nothing breaks. Crash, jump and bounce off rocks as you like: no damage, no flat tires, and a flipped car rights itself."
+		return "Crashes dent the car and wear it out, rocks and hard landings pop tires, and a flipped car stays flipped. R / Y puts everything right.")
 	_section(page, "Units")
 	_choices(page, "Speed", "speed_unit", Settings.SPEED_UNITS)
 	_choices(page, "Distance", "distance_unit", Settings.DISTANCE_UNITS)
@@ -497,16 +572,10 @@ func _build_interface(page: VBoxContainer) -> void:
 	_swatches(page, "Color", "accent", accents)
 	_slider(page, "Opacity", "hud_opacity", 0.3, 1.0, 0.05, _percent)
 	_stepper(page, "Text and menu size", "ui_scale", Settings.UI_SCALES.map(_percent))
-	_toggle(page, "Show controls when starting", "controls_hint")
 	_reset_button(page, "interface")
 
 
 func _build_controls(page: VBoxContainer) -> void:
-	_section(page, "Looking around")
-	_slider(page, "Mouse speed", "mouse_speed", 0.25, 3.0, 0.05, _percent)
-	_slider(page, "Stick speed", "stick_speed", 0.25, 3.0, 0.05, _percent)
-	_toggle(page, "Swap up and down", "invert_look")
-	_toggle(page, "Camera drifts back behind the car", "recenter")
 	_section(page, "Keys and buttons")
 	var grid := GridContainer.new()
 	grid.columns = 3
@@ -521,6 +590,11 @@ func _build_controls(page: VBoxContainer) -> void:
 			if column > 0:
 				cell.add_theme_color_override("font_color", Color(TEXT, 0.55) if binding[0] == "" else ACCENT)
 			grid.add_child(cell)
+	_section(page, "Looking around")
+	_slider(page, "Mouse speed", "mouse_speed", 0.25, 3.0, 0.05, _percent)
+	_slider(page, "Stick speed", "stick_speed", 0.25, 3.0, 0.05, _percent)
+	_toggle(page, "Swap up and down", "invert_look")
+	_toggle(page, "Camera drifts back behind the car", "recenter")
 	_reset_button(page, "controls")
 
 

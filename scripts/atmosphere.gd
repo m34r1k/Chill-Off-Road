@@ -71,8 +71,9 @@ var _sky: ShaderMaterial
 var _sun: DirectionalLight3D
 var _moon: DirectionalLight3D
 var _car: Car
+var _interior: CarInterior
 var _rain_particles: GPUParticles3D
-var _rain_material: StandardMaterial3D
+var _rain_material: ShaderMaterial
 
 
 func _ready() -> void:
@@ -82,6 +83,7 @@ func _ready() -> void:
 	_sun = get_node(sun_path)
 	_moon = get_node(moon_path)
 	_car = get_node(car_path)
+	_interior = _car.get_node("Interior")
 	_build_rain()
 	load_settings()
 	snap()
@@ -204,7 +206,8 @@ func _apply() -> void:
 	_environment.fog_depth_end = lerpf(lerpf(view_distance, view_distance * 0.6, _rain), 140.0, _mist)
 	_environment.fog_depth_begin = lerpf(view_distance * 0.12, 5.0, _mist)
 	_environment.fog_depth_curve = lerpf(1.6, 1.0, maxf(_mist, _rain))
-	_environment.fog_height_density = _mist * 0.12
+	# The mist right around the camera stays out of the car when the player sits inside.
+	_environment.fog_height_density = _mist * 0.12 * (1.0 - _interior.inside)
 	_environment.fog_sky_affect = _mist * 0.5 + _rain * 0.3
 
 	_car.surface_grip = lerpf(1.0, 0.88, _rain)
@@ -253,11 +256,8 @@ func _build_rain() -> void:
 	process.initial_velocity_max = 20.0
 	process.gravity = Vector3(0.0, -9.8, 0.0)
 
-	_rain_material = StandardMaterial3D.new()
-	_rain_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_rain_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_rain_material.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
-	_rain_material.billboard_keep_scale = true
+	_rain_material = ShaderMaterial.new()
+	_rain_material.shader = preload("res://shaders/rain.gdshader")
 	var streak := QuadMesh.new()
 	streak.size = Vector2(0.025, 0.6)
 	streak.material = _rain_material
@@ -276,7 +276,9 @@ func _build_rain() -> void:
 func _update_rain(daylight: float) -> void:
 	_rain_particles.emitting = _rain > 0.02
 	_rain_particles.amount_ratio = _rain
-	_rain_material.albedo_color = Color(0.75, 0.8, 0.9, 0.35 * lerpf(0.3, 1.0, daylight))
+	_rain_material.set_shader_parameter("color", Color(0.75, 0.8, 0.9, 0.35 * lerpf(0.3, 1.0, daylight)))
+	if _car:
+		_rain_material.set_shader_parameter("to_car", Projection(_car.get_global_transform_interpolated().affine_inverse()))
 	var camera := get_viewport().get_camera_3d()
 	if camera:
 		_rain_particles.global_position = camera.global_position + Vector3.UP * 14.0
