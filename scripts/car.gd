@@ -21,6 +21,9 @@ extends RigidBody3D
 @export var recover_height := 1.2
 @export var kill_height := -60.0
 
+signal righting                                 ## Wants the screen dark for a moment, then set_upright().
+signal replaced                                ## It's another car now.
+signal engine_switched                         ## The player turned the engine on or off.
 signal low_switched(worked: bool)              ## The player reached for low range.
 signal diff_switched(axle: int, worked: bool)  ## The player reached for a diff lock.
 
@@ -46,10 +49,14 @@ var _weight := Vector3.ZERO            # Where the weight is while the car is on
 var _tires: Array[CollisionShape3D] = []  # Solid only while it's rolling over.
 var _recovering := false
 var _headlights_on := false
-var _recover_tween: Tween
+var _when_dark := Callable()
 
 var _brake_glow := 0.0
+var _id := ""                          # Which car this is (see CarSpecs).
+var _key_held := false                 # The starter turns for as long as the key is held.
+var _held := 0.0                       # How long the stick has been pressed to switch the engine.
 
+@onready var _winch: Winch = $Winch
 @onready var _beams: Array[SpotLight3D] = [$BeamL, $BeamR]
 @onready var _lamp_material := ($HeadlightL as MeshInstance3D).get_active_material(0) as StandardMaterial3D
 @onready var _tail_material := ($TailLights as MeshInstance3D).get_active_material(0) as StandardMaterial3D
@@ -65,7 +72,8 @@ const TIPPED_WEIGHT := 0.05
 ## Furthest the front wheels turn at each speed: [m/s, degrees]. Any more and
 ## they'd only slide.
 const STEERING := [[0.0, 34.0], [12.0, 20.0], [20.0, 11.0], [30.0, 6.0], [45.0, 3.4], [65.0, 2.2]]
-const STANDARD_MASS := 1500.0
+const STANDS := 0.93                  ## Roughly how high the car's middle is over the ground (m).
+const HOLD_TO_SWITCH := 0.45          ## With a controller (s).
 const REVERSE_SPEED := 9.0            ## Where the throttle eases off when backing up (m/s).
 
 
@@ -93,11 +101,39 @@ func _ready() -> void:
 ## Fits the engine and gearbox from the Tuning tab, and what they and the skid
 ## plates weigh. A heavier engine makes the nose heavier.
 func apply_settings() -> void:
+	if _id != Settings.read("car"):
+		_become(Settings.read("car"))
 	drivetrain.fit()
 	var plates: float = CarStyle.skid_plate_mass()
-	mass = STANDARD_MASS + drivetrain.mass + plates
-	_weight = center_of_mass_offset + Vector3(0.0, 0.0, -1.1 * drivetrain.mass / mass)
+	mass = CarSpecs.now().mass + drivetrain.mass + plates
+	_weight = center_of_mass_offset + Vector3(0.0, 0.0, CarSpecs.now().weight - 1.1 * drivetrain.mass / mass)
 	_tip()
+
+
+## Turns into another car: as long as that one is, and standing where this one was.
+## The models are swapped by whatever wears them, as with any other setting.
+func _become(id: String) -> void:
+	var first := _id == ""
+	_id = id
+	var specs := CarSpecs.now()
+	for wheel: Wheel in [$WheelRL, $WheelRR]:
+		wheel.position.z = specs.rear_axle
+	var body := ($BodyShape as CollisionShape3D)
+	(body.shape as BoxShape3D).size.z = specs.tail + 0.015 - CarSpecs.NOSE
+	body.position.z = (specs.tail + 0.015 + CarSpecs.NOSE) * 0.5
+	var cabin := ($CabinShape as CollisionShape3D)
+	(cabin.shape as BoxShape3D).size.z = specs.cabin.y - specs.cabin.x
+	cabin.position.z = (specs.cabin.x + specs.cabin.y) * 0.5
+	var spare: Transform3D = specs.spare
+	($SpareWheel as Node3D).transform = Transform3D(spare.basis * Basis.from_scale(Vector3.ONE * 0.85), spare.origin)
+	if first:
+		return
+	_winch.stow()
+	linear_velocity = Vector3.ZERO
+	angular_velocity = Vector3.ZERO
+	replaced.emit()
+	if not _recovering:
+		_stand(STANDS)
 
 
 func _physics_process(delta: float) -> void:
@@ -113,6 +149,7 @@ func _physics_process(delta: float) -> void:
 		accel = accel if drivetrain.broken and power > 0.0 else 0.0
 		back = 0.0
 
+	_listen_for_engine(delta)
 	if Input.is_action_just_pressed("shift_up"):
 		drivetrain.shift(1)
 	if Input.is_action_just_pressed("shift_down"):
@@ -141,7 +178,9 @@ func _physics_process(delta: float) -> void:
 	handbrake_pulled = Input.is_action_pressed("handbrake")
 	if handbrake_pulled:
 		braking = 1.0
-	var hold := accel < 0.05 and back < 0.05 and absf(speed) < 1.0
+	# Standing still it's parked, unless the winch is moving it.
+	var coasting := accel < 0.05 and back < 0.05
+	var hold := coasting and absf(speed) < 1.0 and not _winch.is_pulling()
 
 	if drive < 0.0:
 		drive *= clampf((REVERSE_SPEED + speed) / 2.0, 0.0, 1.0)
@@ -152,7 +191,7 @@ func _physics_process(delta: float) -> void:
 	for wheel in wheels:
 		turning += wheel.turning() / wheels.size()
 	drivetrain.power = power
-	var torque := drivetrain.step(_throttle, signi(roundi(signf(drive))), hold, turning, speed / wheels[0].radius, _gaining, mass, delta)
+	var torque := drivetrain.step(_throttle, signi(roundi(signf(drive))), hold or (coasting and _winch.is_pulling()), turning, speed / wheels[0].radius, _gaining, mass, delta)
 	# Part of the push goes into spinning up the flywheel along with the car.
 	var inertia := drivetrain.felt_inertia()
 	var radius := wheels[0].radius
@@ -188,6 +227,25 @@ func _physics_process(delta: float) -> void:
 	_check_flip(delta)
 	if global_position.y < kill_height:
 		place(spawn_transform)
+
+
+## One press turns the engine off. To start it, the key has to be held until it
+## catches. A controller's stick is held for both, and then does the rest by itself.
+func _listen_for_engine(delta: float) -> void:
+	if _key_held and not Input.is_action_pressed("engine"):
+		_key_held = false
+		if drivetrain.cranking > 0.0:
+			drivetrain.stop_cranking()
+			get_tree().call_group("hud", "tell", ["Hold V until the engine starts."], Settings.accent())
+	_held = _held + delta if Input.is_action_pressed("engine_hold") else 0.0
+	var key := Input.is_action_just_pressed("engine")
+	if key or (_held >= HOLD_TO_SWITCH and _held - delta < HOLD_TO_SWITCH):
+		if drivetrain.cranking <= 0.0:
+			_key_held = key and not drivetrain.running
+		drivetrain.switch_engine()
+		engine_switched.emit()
+	elif not drivetrain.running and drivetrain.cranking <= 0.0 and not wrecked and Input.is_action_just_pressed("accelerate"):
+		get_tree().call_group("hud", "tell", ["The engine is off. Hold V / left stick to start it."], Settings.accent())
 
 
 ## How hard each wheel is asked to push, out of `total` (N). The front and rear
@@ -272,11 +330,11 @@ func set_headlights(on: bool) -> void:
 
 ## Teleports the car and makes this its respawn point.
 func place(xform: Transform3D) -> void:
+	if _winch:
+		_winch.stow()
 	# A teleport cancels any recovery that was under way.
-	if _recover_tween:
-		_recover_tween.kill()
-		_recover_tween = null
 	if _recovering:
+		_in_the_dark()
 		_recovering = false
 		_flipped_time = 0.0
 		freeze = false
@@ -294,6 +352,7 @@ func shift_origin(offset: Vector3) -> void:
 	spawn_transform.origin -= offset
 	for wheel in wheels:
 		wheel.shift_origin(offset)
+	_winch.shift_origin(offset)
 	reset_physics_interpolation()
 
 
@@ -301,17 +360,42 @@ func is_recovering() -> bool:
 	return _recovering
 
 
-## Gently lifts the car and turns it upright, keeping the way it was facing.
-func recover() -> void:
-	if _recovering:
+## Holds the car still while the screen goes dark (see main.gd), and then puts it back
+## on its wheels. `when_dark` is for anything else nobody should see happen.
+func recover(when_dark := Callable()) -> void:
+	if _recovering or freeze:
 		return
 	_recovering = true
+	_when_dark = when_dark
+	_winch.stow()
 	_harden_tires(false)
 	freeze_mode = FREEZE_MODE_KINEMATIC
 	freeze = true
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
+	righting.emit()
 
+
+func _in_the_dark() -> void:
+	if _when_dark.is_valid():
+		_when_dark.call()
+	_when_dark = Callable()
+
+
+## Puts the car on its wheels where it is, keeping the way it was facing.
+func set_upright() -> void:
+	if not _recovering: # it has been moved somewhere else meanwhile
+		return
+	_in_the_dark()
+	_stand(recover_height)
+	freeze = false
+	linear_velocity = Vector3.ZERO
+	angular_velocity = Vector3.ZERO
+	_recovering = false
+
+
+## Puts the car level with the ground, this far up, facing the way it did.
+func _stand(up: float) -> void:
 	var heading := -global_basis.z
 	heading.y = 0.0
 	if heading.length() < 0.1:
@@ -321,26 +405,23 @@ func recover() -> void:
 		heading = Vector3.FORWARD
 
 	var ground_y := _ground_height_below(global_position)
-	var target_position := Vector3(global_position.x, ground_y + recover_height, global_position.z)
-	var from := global_transform
-	var to := _beside_things(Transform3D(Basis.looking_at(heading.normalized(), Vector3.UP), target_position))
-
-	_recover_tween = create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
-	_recover_tween.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	_recover_tween.tween_method(func(t: float) -> void: global_transform = from.interpolate_with(to, t), 0.0, 1.0, 1.4)
-	_recover_tween.tween_callback(_end_recover)
+	var target_position := Vector3(global_position.x, ground_y + up, global_position.z)
+	global_transform = _beside_things(Transform3D(Basis.looking_at(heading.normalized(), Vector3.UP), target_position), up)
+	_flipped_time = 0.0
+	reset_physics_interpolation()
 
 
 ## Shifts a spot sideways until the car fits there. A nose that was wrapped round
 ## a tree would otherwise be whole again inside the trunk, and get thrown out of it.
-func _beside_things(spot: Transform3D) -> Transform3D:
+func _beside_things(spot: Transform3D, up: float) -> Transform3D:
 	var box := BoxShape3D.new()
-	box.size = Vector3(1.9, 0.7, 4.1)
+	var body := ($BodyShape as CollisionShape3D)
+	box.size = Vector3(1.9, 0.7, (body.shape as BoxShape3D).size.z + 0.2)
 	var query := PhysicsShapeQueryParameters3D.new()
 	query.shape = box
 	query.exclude = [get_rid()]
 	for attempt in 8:
-		query.transform = spot
+		query.transform = spot * body.transform
 		# Pairs of points: how deep the car is in something, and where it would be out.
 		var points := get_world_3d().direct_space_state.collide_shape(query, 16)
 		var out := Vector3.ZERO
@@ -352,12 +433,12 @@ func _beside_things(spot: Transform3D) -> Transform3D:
 		if out.length() < 0.005:
 			break
 		spot.origin += out + out.normalized() * 0.03
-	return _along_ground(spot)
+	return _along_ground(spot, up)
 
 
 ## Tilts a spot to match the ground there, so that on a slope the car comes down
 ## on all four wheels rather than tipping over.
-func _along_ground(spot: Transform3D) -> Transform3D:
+func _along_ground(spot: Transform3D, up_by: float) -> Transform3D:
 	var feet: Array[Vector3] = []
 	for wheel in wheels:
 		var foot := spot * Vector3(wheel.position.x, 0.0, wheel.position.z)
@@ -369,17 +450,8 @@ func _along_ground(spot: Transform3D) -> Transform3D:
 	if up.y > 0.7:
 		spot.basis = Basis.looking_at((-spot.basis.z).slide(up).normalized(), up)
 	spot.origin.y = (feet[0].y + feet[1].y + feet[2].y + feet[3].y) * 0.25
-	spot.origin += spot.basis.y * recover_height
+	spot.origin += spot.basis.y * up_by
 	return spot
-
-
-func _end_recover() -> void:
-	_recover_tween = null
-	freeze = false
-	linear_velocity = Vector3.ZERO
-	angular_velocity = Vector3.ZERO
-	_flipped_time = 0.0
-	_recovering = false
 
 
 ## In Real mode a car that has gone over stays there, lying on its side or roof.
@@ -400,7 +472,7 @@ func _harden_tires(on: bool) -> void:
 				_tires[i].position = wheels[i].hub().origin
 
 
-## In Chill mode a flipped car turns itself over. In Real mode it stays as it
+## In Chill mode a flipped car is put back on its wheels. In Real mode it stays as it
 ## fell until the player rights it, and is only told how.
 func _check_flip(delta: float) -> void:
 	_tip()

@@ -2,7 +2,8 @@ extends RefCounted
 ## Where the parts under the car meet, in the car's space (nose at -z, left at -x).
 ## Shared by the tool that builds them (tools/car_chassis.gd) and the script that
 ## keeps them together as the suspension moves (scripts/chassis.gd). Pairs are
-## front, rear. Points on an axle are measured from its middle.
+## front, rear. Points on an axle are measured from its middle. The rear ones are for an
+## axle at 1.35 m; on a longer car what's round that axle moves back with it (see moved()).
 
 const AXLE_Z := 1.35
 const WHEEL_X := 0.95
@@ -28,3 +29,8 @@ const STEER_ARM := Vector3(-0.235, -0.055, -0.205)
 const DRAG_ON_ARM := Vector3(-0.3, -0.02, -0.205)
 const STEERING_BOX := Vector3(-0.47, -0.35, -1.66)
 const PITMAN_END := Vector3(-0.44, -0.455, -1.6)
+
+
+## Where something at the front (0) or rear (1) axle is on a car with its rear axle there.
+static func moved(at: Vector3, axle: int, rear_axle: float) -> Vector3:
+	return at + Vector3(0.0, 0.0, rear_axle - AXLE_Z) if axle == 1 else at

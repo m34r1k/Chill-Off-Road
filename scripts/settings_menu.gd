@@ -1,6 +1,6 @@
 class_name SettingsMenu
 extends CanvasLayer
-## The Esc / Start menu: a side panel with a tab for the sky, the car, general
+## The Esc / Start menu: a side panel with a tab for the sky, which car to drive, tuning it, general
 ## settings, what's on screen, the controls, and debug numbers. Works with mouse, keyboard
 ## or controller (Q / E or LB / RB switch tabs). The world pauses behind it, but
 ## the sky and the on-screen pieces keep updating so every change shows at once.
@@ -9,7 +9,7 @@ extends CanvasLayer
 @export var hud_path: NodePath
 @export var camera_path: NodePath
 
-const TABS := ["Sky", "Tuning", "General", "Interface", "Controls", "Debug"]
+const TABS := ["Sky", "Cars", "Tuning", "General", "Interface", "Controls", "Debug"]
 const TUNING_PAGES := ["Engine", "Gearbox", "Wheels", "Body", "Paint", "Interior"]
 const PANEL_WIDTH := 600.0
 const CONTROL_WIDTH := 290.0
@@ -24,6 +24,9 @@ const BINDINGS := [
 	["Shift up and down (manual)", "E / Q", "RB / LB"],
 	["Low range (when nearly stopped)", "F", "X"],
 	["Front locker, rear locker", "1, 2", "D-pad left, right"],
+	["Engine: press for off, hold to start", "V", "Hold left stick"],
+	["Winch: hook on (hold to choose), unhook", "T", "B"],
+	["Winch: reel in, let out", "G, H", "D-pad up, down"],
 	["Repair car, set it upright", "R", "Y"],
 	["Look around", "Mouse", "Right stick"],
 	["Zoom", "Mouse wheel", "D-pad up, down"],
@@ -46,6 +49,11 @@ var _time_label: Label
 var _time_slider: HSlider
 var _debug_grid: GridContainer
 var _quit: Button
+var _car_cards := {}                 # Car -> its button on the Cars tab.
+var _presets: VBoxContainer          # What's under the cars once one has been clicked.
+var _preset_grid: GridContainer
+var _save_setup: Button
+var _forget_setup: Button
 var _tuning_page := 0
 var _bench := Drivetrain.new()       # A copy of the engine and gearbox to take figures from.
 var _graph: Control
@@ -129,7 +137,7 @@ func _show_tab(index: int) -> void:
 	if TABS[index] == "Debug":
 		_update_debug()
 	apply_settings() # the notes may be about something changed on another tab
-	_show_car(TABS[index] == "Tuning")
+	_show_car(TABS[index] in ["Cars", "Tuning"])
 	var first := _first_control(_pages[index])
 	if first:
 		first.grab_focus()
@@ -138,16 +146,17 @@ func _show_tab(index: int) -> void:
 	_scroll.scroll_vertical = 0
 
 
-## While the car is being tuned, the camera shows it in the space beside the
+## While the car is being picked or tuned, the camera shows it in the space beside the
 ## panel and the rest of the screen is cleared. For the engine, the hood opens; for
 ## the interior, the driver's door, unless the player is already sitting inside.
 func _show_car(on: bool) -> void:
-	var engine: bool = on and TUNING_PAGES[_tuning_page] == "Engine"
+	var page: String = TUNING_PAGES[_tuning_page] if on and TABS[_tab] == "Tuning" else ""
+	var engine := page == "Engine"
 	(_damage().get_car().get_node("EngineBay") as EngineBay).show_engine(engine)
 	_damage().clear_view(engine)
 	_hud.visible = not on
 	var taken := (MARGIN + PANEL_WIDTH) / get_viewport().get_visible_rect().size.x
-	var cabin: bool = on and TUNING_PAGES[_tuning_page] == "Interior"
+	var cabin := page == "Interior"
 	(_damage().get_car().get_node("Interior") as CarInterior).show_cabin(cabin and not _camera.inside)
 	_camera.show_car(on, clampf(taken, 0.0, 0.75), _atmosphere.darkness(), "engine" if engine else ("cabin" if cabin else ""))
 
@@ -253,11 +262,12 @@ func _build() -> void:
 		inset.add_child(page)
 		_pages.append(page)
 	_build_sky(_pages[0])
-	_build_tuning(_pages[1])
-	_build_general(_pages[2])
-	_build_interface(_pages[3])
-	_build_controls(_pages[4])
-	_build_debug(_pages[5])
+	_build_cars(_pages[1])
+	_build_tuning(_pages[2])
+	_build_general(_pages[3])
+	_build_interface(_pages[4])
+	_build_controls(_pages[5])
+	_build_debug(_pages[6])
 
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 8)
@@ -299,6 +309,131 @@ func _build_sky(page: VBoxContainer) -> void:
 			func(i: int) -> void: _atmosphere.weather = i as Atmosphere.Weather)
 	_add_slider(page, "Clouds", 0.0, 1.0, 0.05, _percent, func() -> float: return _atmosphere.cloud_coverage,
 			func(amount: float) -> void: _atmosphere.cloud_coverage = amount)
+
+
+## The cars by brand. Clicking one gets into it and shows its presets underneath.
+func _build_cars(page: VBoxContainer) -> void:
+	var brands := {}
+	for car in Garage.cars:
+		if not brands.has(car.brand):
+			_section(page, car.brand)
+			brands[car.brand] = VBoxContainer.new()
+			page.add_child(brands[car.brand])
+		var card := _card(brands[car.brand], 142.0)
+		_car_cards[car.id] = card
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 18)
+		var picture := TextureRect.new()
+		picture.texture = Garage.thumbnail(car)
+		picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		picture.custom_minimum_size.x = 195.0
+		row.add_child(picture)
+		var words := VBoxContainer.new()
+		words.alignment = BoxContainer.ALIGNMENT_CENTER
+		words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_line(words, car.name, 24, TEXT)
+		_line(words, car.kind, 15, ACCENT)
+		_line(words, car.about, 15, Color(TEXT, 0.62))
+		row.add_child(words)
+		_fill_card(card, row)
+		card.pressed.connect(func() -> void:
+			Garage.drive(car.id)
+			_sync()
+			_show_presets(true))
+	_presets = VBoxContainer.new()
+	_presets.add_theme_constant_override("separation", 10)
+	_presets.visible = false
+	page.add_child(_presets)
+	var heading := HBoxContainer.new()
+	heading.add_theme_constant_override("separation", 8)
+	heading.custom_minimum_size.y = 40.0
+	_presets.add_child(heading)
+	_section(heading, "Presets")
+	heading.get_child(0).size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_preset_grid = GridContainer.new()
+	_preset_grid.columns = 2
+	_preset_grid.add_theme_constant_override("h_separation", 8)
+	_preset_grid.add_theme_constant_override("v_separation", 8)
+	_presets.add_child(_preset_grid)
+	_save_setup = Button.new()
+	_save_setup.text = "Save my setup"
+	_save_setup.pressed.connect(func() -> void:
+		Garage.save_setup()
+		_show_presets(true))
+	heading.add_child(_save_setup)
+	_forget_setup = Button.new()
+	_forget_setup.text = "Delete this setup"
+	_forget_setup.pressed.connect(func() -> void:
+		Garage.forget(Garage.fitted())
+		_show_presets(true))
+	heading.add_child(_forget_setup)
+	_note(_presets, 2, func() -> String:
+		return "Change anything you like in the Tuning tab. If you pick a preset without saving, what you had stays here as \"%s\"." % Garage.LAST_SETUP)
+	_refresh.append(_show_presets.bind(false))
+
+
+## Lists the presets again. `open` also unfolds them, and keeps the focus on the one
+## the car is wearing.
+func _show_presets(open: bool) -> void:
+	for id: String in _car_cards:
+		_car_cards[id].set_pressed_no_signal(id == Settings.read("car"))
+	if open:
+		_presets.visible = true
+	for old in _preset_grid.get_children():
+		_preset_grid.remove_child(old)
+		old.queue_free()
+	var fitted := Garage.fitted()
+	for choice: Array in Garage.choices():
+		var card := _card(_preset_grid, 82.0)
+		var words := VBoxContainer.new()
+		words.add_theme_constant_override("separation", 0)
+		_line(words, choice[0], 17, TEXT)
+		_line(words, choice[1], 14, Color(TEXT, 0.62))
+		_fill_card(card, words)
+		var mine := card.get_index() == fitted
+		card.set_pressed_no_signal(mine)
+		card.pressed.connect(func() -> void:
+			Garage.fit(choice[2])
+			_sync()
+			_show_presets(true))
+		if open and mine:
+			card.grab_focus()
+	_save_setup.visible = Garage.can_save()
+	_forget_setup.visible = fitted >= Garage.current().presets.size()
+	if open and fitted < 0 and _save_setup.visible:
+		_save_setup.grab_focus()
+
+
+## A button with room for more than a line of text.
+func _card(parent: Control, height: float) -> Button:
+	var card := Button.new()
+	card.toggle_mode = true
+	card.custom_minimum_size.y = height
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	parent.add_child(card)
+	return card
+
+
+func _fill_card(card: Button, content: Control) -> void:
+	var inset := MarginContainer.new()
+	inset.set_anchors_preset(Control.PRESET_FULL_RECT)
+	for side in ["left", "right", "top", "bottom"]:
+		inset.add_theme_constant_override("margin_" + side, 10)
+	card.add_child(inset)
+	inset.add_child(content)
+	for part in [inset, content] + content.find_children("*", "Control", true, false):
+		part.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+func _line(parent: Control, text: String, size: int, color: Color) -> void:
+	var label := Label.new()
+	label.text = text
+	label.add_theme_font_size_override("font_size", size)
+	label.add_theme_color_override("font_color", color)
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	parent.add_child(label)
 
 
 ## Short pages of their own, so nothing needs much scrolling.
@@ -396,12 +531,18 @@ func _build_body(page: VBoxContainer) -> void:
 		if plates == 0:
 			return "Nothing between the rocks and the engine and gearbox."
 		return "Takes most of the blow when a rock hits the %s from below. Adds %s." % ["engine" if plates == 1 else "engine or gearbox", Settings.weight_text(CarStyle.skid_plate_mass())])
-	_stepper(page, "Roof", "roof", CarStyle.names(CarStyle.ROOFS))
+	# What goes on top depends on the car.
+	var tops: Array = CarSpecs.now().roofs.duplicate()
+	_refresh.append(func() -> void: tops.assign(CarSpecs.now().roofs))
+	var top := _stepper(page, CarSpecs.now().roof_label, "roof", tops)
+	_refresh.append(func() -> void: top.text = CarSpecs.now().roof_label)
 	_stepper(page, "Front", "front", CarStyle.names(CarStyle.FRONTS))
 	_choices(page, "Headlights", "lamp_color", CarStyle.names(CarStyle.LAMP_COLORS))
 	var extras := _toggle_grid(page)
 	for extra in [["Spare wheel", "spare_wheel"], ["Rear ladder", "ladder"], ["Snorkel", "snorkel"], ["Mud flaps", "mud_flaps"]]:
 		_toggle(extras, extra[0], extra[1])
+	var ladder: Control = extras.get_child(1)
+	_refresh.append(func() -> void: ladder.visible = CarSpecs.now().has_ladder)
 	var mend := Button.new()
 	mend.text = "Repair the car"
 	mend.pressed.connect(func() -> void:
@@ -759,7 +900,8 @@ func _swatch(color: Variant) -> Texture2D:
 ## For longer lists: one button that steps through them. Left and right (or a
 ## click on either half) go back and forward. Names from `steps` on can be
 ## shown but not picked here.
-func _stepper(page: Control, text: String, key: String, names: Array, steps := names.size()) -> void:
+## Returns its label.
+func _stepper(page: Control, text: String, key: String, names: Array, steps := names.size()) -> Label:
 	var row := _row(page, text)
 	var button := Button.new()
 	button.custom_minimum_size.x = CONTROL_WIDTH
@@ -786,6 +928,7 @@ func _stepper(page: Control, text: String, key: String, names: Array, steps := n
 		elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 			step.call(-1 if event.position.x < button.size.x * 0.5 else 1))
 	_refresh.append(show)
+	return row.get_child(0)
 
 
 func _reset_button(page: Control, tab: String, text := "Reset this tab") -> void:

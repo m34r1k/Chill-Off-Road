@@ -2,17 +2,17 @@
 
 [ext_resource type="Script" path="res://scripts/car.gd" id="1_car"]
 [ext_resource type="Script" path="res://scripts/wheel.gd" id="2_wheel"]
-[ext_resource type="ArrayMesh" path="res://models/suv_body.res" id="3_body"]
-[ext_resource type="ArrayMesh" path="res://models/suv_glass.res" id="4_glass"]
-[ext_resource type="ArrayMesh" path="res://models/extras/roof_rack.res" id="5_rack"]
-[ext_resource type="ArrayMesh" path="res://models/suv_headlight_l.res" id="6_light_l"]
-[ext_resource type="ArrayMesh" path="res://models/suv_headlight_r.res" id="7_light_r"]
-[ext_resource type="ArrayMesh" path="res://models/suv_taillights.res" id="8_tail"]
+[ext_resource type="ArrayMesh" path="res://models/marmot/body.res" id="3_body"]
+[ext_resource type="ArrayMesh" path="res://models/marmot/glass.res" id="4_glass"]
+[ext_resource type="ArrayMesh" path="res://models/marmot/extras/roof_rack.res" id="5_rack"]
+[ext_resource type="ArrayMesh" path="res://models/marmot/headlight_l.res" id="6_light_l"]
+[ext_resource type="ArrayMesh" path="res://models/marmot/headlight_r.res" id="7_light_r"]
+[ext_resource type="ArrayMesh" path="res://models/marmot/taillights.res" id="8_tail"]
 [ext_resource type="ArrayMesh" path="res://models/wheels/tire_all_terrain.res" id="9_tire"]
 [ext_resource type="ArrayMesh" path="res://models/wheels/rim_trail.res" id="10_rim"]
 [ext_resource type="ArrayMesh" path="res://models/extras/snorkel.res" id="11_snorkel"]
-[ext_resource type="ArrayMesh" path="res://models/extras/ladder.res" id="12_ladder"]
-[ext_resource type="ArrayMesh" path="res://models/extras/mud_flaps.res" id="13_flaps"]
+[ext_resource type="ArrayMesh" path="res://models/marmot/extras/ladder.res" id="12_ladder"]
+[ext_resource type="ArrayMesh" path="res://models/marmot/extras/mud_flaps.res" id="13_flaps"]
 [ext_resource type="Script" path="res://scripts/car_style.gd" id="14_style"]
 [ext_resource type="Script" path="res://scripts/engine_sound.gd" id="15_sound"]
 [ext_resource type="Script" path="res://scripts/car_dents.gd" id="16_dents"]
@@ -20,6 +20,7 @@
 [ext_resource type="Script" path="res://scripts/car_interior.gd" id="18_interior"]
 [ext_resource type="Script" path="res://scripts/chassis.gd" id="19_chassis"]
 [ext_resource type="Script" path="res://scripts/tire_sound.gd" id="20_tires"]
+[ext_resource type="Script" path="res://scripts/winch.gd" id="21_winch"]
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_body"]
 size = Vector3(1.7, 0.7, 3.9)
@@ -124,6 +125,9 @@ script = ExtResource("19_chassis")
 
 [node name="EngineBay" type="Node3D" parent="."]
 script = ExtResource("17_bay")
+
+[node name="Winch" type="Node3D" parent="."]
+script = ExtResource("21_winch")
 
 [node name="Interior" type="Node3D" parent="."]
 script = ExtResource("18_interior")

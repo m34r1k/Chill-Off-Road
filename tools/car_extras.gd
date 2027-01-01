@@ -1,5 +1,5 @@
 extends "res://tools/car_shape.gd"
-## Everything that can be fitted to the SUV: roof racks and what they carry,
+## Everything that can be fitted to a car: roof racks and what they carry,
 ## front bars, a snorkel, ladder and mud flaps, exhausts and skid plates, and the
 ## decals on its paint. None of it collides: what it does to the car is in the scripts.
 
@@ -10,6 +10,9 @@ const RACK_Y := ROOF_Y + 0.0925    ## Top of the rack's cross bars, where the lo
 
 func build_rack(load_kind := "") -> ArrayMesh:
 	var b := MeshBuilder.new()
+	if rear_glass_z < 1.3:
+		_bed_rack(b, load_kind)
+		return b.commit(materials, 0.3)
 	for side in [1.0, -1.0]:
 		_box(b, "trim", Vector3(0.58 * side, ROOF_Y + 0.075, 0.75), Vector3(0.04, 0.035, 1.62))
 		for z in [-0.02, 0.75, 1.52]:
@@ -24,6 +27,49 @@ func build_rack(load_kind := "") -> ArrayMesh:
 		"tent":
 			_tent(b)
 	return b.commit(materials, 0.3)
+
+
+## What a pickup has instead: a sport bar behind the cab, with or without lamps, or a
+## rack that stands on the sides of the bed.
+func _bed_rack(b: MeshBuilder, load_kind: String) -> void:
+	var above := MeshBuilder.new()
+	if load_kind in ["", "lights"]:
+		for z in [1.0, 1.15]:
+			_tube(b, "trim", [Vector3(-0.755, 0.42, z), Vector3(-0.69, 0.88, z), Vector3(-0.655, 0.99, z), Vector3(-0.56, 1.045, z),
+					Vector3(0.56, 1.045, z), Vector3(0.655, 0.99, z), Vector3(0.69, 0.88, z), Vector3(0.755, 0.42, z)], 0.029, 8)
+		for side in [1.0, -1.0]:
+			# Plates that tie the two hoops together, and a leg back to the side of the bed.
+			for at in [Vector3(0.737, 0.55, 1.075), Vector3(0.711, 0.73, 1.075)]:
+				_chamfer_box(b, "trim", _mx(at, side), Vector3(0.02, 0.07, 0.15), 0.006, Basis(Vector3.BACK, 0.14 * side))
+			_tube(b, "trim", [_mx(Vector3(0.692, 0.87, 1.16), side), _mx(Vector3(0.712, 0.72, 1.38), side), _mx(Vector3(0.757, 0.42, 1.76), side)], 0.025, 8)
+			for foot in [[1.075, 0.27], [1.76, 0.13]]:
+				_chamfer_box(b, "trim", _mx(Vector3(0.762, 0.424, foot[0]), side), Vector3(0.085, 0.018, foot[1]), 0.005)
+				for dz in [-0.35, 0.35]:
+					_tube(b, "metal", [_mx(Vector3(0.79, 0.43, foot[0] + foot[1] * dz), side), _mx(Vector3(0.79, 0.44, foot[0] + foot[1] * dz), side)], 0.009, 6)
+		for x in [-0.3, 0.3]:
+			_chamfer_box(b, "trim", Vector3(x, 1.045, 1.075), Vector3(0.05, 0.022, 0.15), 0.006)
+		_tube(b, "trim", [Vector3(-0.728, 0.6, 1.15), Vector3(0.728, 0.6, 1.15)], 0.02, 8)
+		if load_kind == "lights":
+			_light_bar(above)
+			above.shift(Vector3(0.0, 0.025, 1.065))
+			b.add(above)
+		return
+	const TOP := 0.78
+	for side in [1.0, -1.0]:
+		_chamfer_box(b, "trim", Vector3(0.58 * side, TOP - 0.0175, 1.72), Vector3(0.04, 0.035, 1.56), 0.006)
+		_tube(b, "trim", [Vector3(0.69 * side, 0.6, 0.98), Vector3(0.69 * side, 0.6, 2.46)], 0.016, 8)
+		for z in [1.0, 1.72, 2.44]:
+			_tube(b, "trim", [Vector3(0.757 * side, 0.42, z), Vector3(0.69 * side, 0.6, z), Vector3(0.6 * side, 0.755, z)], 0.022, 8)
+			_chamfer_box(b, "trim", Vector3(0.762 * side, 0.424, z), Vector3(0.085, 0.018, 0.13), 0.005)
+	for z in [1.0, 1.36, 1.72, 2.08, 2.44]:
+		_box(b, "trim", Vector3(0.0, TOP - 0.0125, z), Vector3(1.16, 0.025, 0.05))
+	if load_kind == "gear":
+		_gear(above)
+		above.shift(Vector3(0.0, TOP - RACK_Y, 0.97))
+	else:
+		_tent(above)
+		above.shift(Vector3(0.0, TOP - RACK_Y, 0.95))
+	b.add(above)
 
 
 ## A slim bar of ten lamps across the front of the rack. They share the
@@ -182,12 +228,9 @@ func _winch(b: MeshBuilder) -> void:
 	_tube(b, "trim", [Vector3(-0.3, 0.035, -2.05), Vector3(-0.15, 0.035, -2.05)], 0.06, 10)
 	_tube(b, "trim", [Vector3(0.15, 0.035, -2.05), Vector3(0.27, 0.035, -2.05)], 0.066, 8)
 	_tube(b, "metal", [Vector3(-0.155, 0.035, -2.05), Vector3(0.155, 0.035, -2.05)], 0.03, 8)
-	_tube(b, "rope", [Vector3(-0.12, 0.035, -2.05), Vector3(-0.1, 0.035, -2.05), Vector3(0.1, 0.035, -2.05), Vector3(0.12, 0.035, -2.05)], 0.048, 10)
-	# Fairlead, the rope coming through it, and the hook.
+	# Fairlead. The rope's drum and the hook move, so they're built on their own.
 	_chamfer_box(b, "metal", Vector3(0.0, -0.165, -2.087), Vector3(0.24, 0.075, 0.02), 0.008)
 	_box(b, "trim", Vector3(0.0, -0.165, -2.0985), Vector3(0.16, 0.026, 0.004))
-	_tube(b, "rope", [Vector3(0.0, -0.165, -2.09), Vector3(0.0, -0.17, -2.112)], 0.01)
-	_tube(b, "red", [Vector3(0.0, -0.16, -2.112), Vector3(0.0, -0.195, -2.118), Vector3(-0.022, -0.222, -2.118), Vector3(-0.045, -0.208, -2.118), Vector3(-0.044, -0.188, -2.118)], 0.009)
 	for side in [1.0, -1.0]:
 		var at := Vector3(0.33 * side, -0.18, -2.085)
 		_box(b, "metal", at, Vector3(0.022, 0.06, 0.05))
@@ -196,6 +239,31 @@ func _winch(b: MeshBuilder) -> void:
 		_tube(b, "metal", [at + Vector3(-0.042, 0.0, -0.012), at + Vector3(0.042, 0.0, -0.012)], 0.009)
 	_tube(b, "trim", [Vector3(-0.37, -0.04, -2.06), Vector3(-0.35, 0.09, -2.1), Vector3(-0.28, 0.155, -2.11),
 			Vector3(0.28, 0.155, -2.11), Vector3(0.35, 0.09, -2.1), Vector3(0.37, -0.04, -2.06)], 0.023, 8)
+
+
+## The rope on its drum, turn beside turn, about its own axis.
+func build_winch_drum() -> ArrayMesh:
+	var b := MeshBuilder.new()
+	var rings := []
+	for i in 13:
+		var ring := []
+		var r := 0.049 if i % 2 == 1 else 0.0445
+		for k in 10:
+			ring.append(Vector3(lerpf(-0.12, 0.12, i / 12.0), r * cos(TAU * k / 10.0), r * sin(TAU * k / 10.0)))
+		rings.append(ring)
+	_loft(b, "rope", rings)
+	# Where the rope's end is clamped down, which shows that it's turning.
+	_box(b, "metal", Vector3(0.108, 0.047, 0.0), Vector3(0.014, 0.012, 0.022))
+	return b.commit(materials)
+
+
+## Hangs down from the end of the rope.
+func build_winch_hook() -> ArrayMesh:
+	var b := MeshBuilder.new()
+	_tube(b, "metal", [Vector3(0.0, 0.012, 0.0), Vector3(0.0, -0.014, 0.0)], 0.0145, 8)
+	_tube(b, "red", [Vector3(0.0, -0.01, 0.0), Vector3(0.0, -0.032, 0.0), Vector3(0.02, -0.05, 0.0), Vector3(0.021, -0.073, 0.0), Vector3(0.0, -0.09, 0.0), Vector3(-0.022, -0.08, 0.0), Vector3(-0.026, -0.058, 0.0)], 0.0085)
+	_tube(b, "metal", [Vector3(-0.025, -0.06, 0.0), Vector3(0.0, -0.034, 0.0)], 0.004, 6)
+	return b.commit(materials)
 
 
 # --- Sides and back ------------------------------------------------------------------
@@ -219,7 +287,7 @@ func build_snorkel() -> ArrayMesh:
 
 func build_mud_flaps() -> ArrayMesh:
 	var b := MeshBuilder.new()
-	for axle in [-AXLE_Z, AXLE_Z]:
+	for axle in [CarSpecs.FRONT_AXLE, rear_axle]:
 		for side in [1.0, -1.0]:
 			var lean := Basis(Vector3.RIGHT, -0.14)
 			var top := Vector3(0.855 * side, -0.285, axle + 0.515)
@@ -266,17 +334,19 @@ func build_exhaust(kind: String) -> ArrayMesh:
 	for z in [-0.17, 0.17]:
 		_chamfer_box(b, "trim", Vector3(-0.33, -0.366, 0.72 + z), Vector3(fat.x + 0.012, fat.y + 0.008, 0.02), 0.03)
 		_hanger(b, Vector3(-0.33 - fat.x * 0.5, -0.34, 0.72 + z), -0.3)
-	# Over the axle and out at the back.
-	_tube(b, "metal", [Vector3(-0.33, -0.37, 0.92), Vector3(-0.35, -0.366, 1.08), Vector3(-0.385, -0.335, 1.24), Vector3(-0.4, -0.332, 1.48), Vector3(-0.42, -0.372, 1.68), Vector3(-0.43, -0.372, 1.9)], thick, 8)
-	_hanger(b, Vector3(-0.425, -0.372, 1.72), -0.3)
+	# Over the axle and out at the back: those are further away on a longer car.
+	var axle := rear_axle - 1.35
+	var tail := tail_z - 1.935
+	_tube(b, "metal", [Vector3(-0.33, -0.37, 0.92), Vector3(-0.35, -0.366, 1.08 + axle), Vector3(-0.385, -0.335, 1.24 + axle), Vector3(-0.4, -0.332, 1.48 + axle), Vector3(-0.42, -0.372, 1.68 + axle), Vector3(-0.43, -0.372, 1.9 + tail)], thick, 8)
+	_hanger(b, Vector3(-0.425, -0.372, 1.72 + tail), -0.3)
 	if kind == "standard":
-		_tube(b, "trim", [Vector3(-0.43, -0.372, 1.86), Vector3(-0.43, -0.375, 1.97)], 0.032, 8)
+		_tube(b, "trim", [Vector3(-0.43, -0.372, 1.86 + tail), Vector3(-0.43, -0.375, 1.97 + tail)], 0.032, 8)
 	else:
-		_tube(b, "metal", [Vector3(-0.42, -0.372, 1.68), Vector3(0.0, -0.376, 1.7), Vector3(0.42, -0.372, 1.79), Vector3(0.43, -0.372, 1.9)], thick, 8)
-		_hanger(b, Vector3(0.42, -0.372, 1.8), -0.3)
+		_tube(b, "metal", [Vector3(-0.42, -0.372, 1.68 + tail), Vector3(0.0, -0.376, 1.7 + tail), Vector3(0.42, -0.372, 1.79 + tail), Vector3(0.43, -0.372, 1.9 + tail)], thick, 8)
+		_hanger(b, Vector3(0.42, -0.372, 1.8 + tail), -0.3)
 		for side in [1.0, -1.0]:
 			for off in [-0.045, 0.045]:
-				var at := Vector3(0.43 * side + off, -0.372, 1.88)
+				var at := Vector3(0.43 * side + off, -0.372, 1.88 + tail)
 				_tube(b, "metal", [at, at + Vector3(0.0, -0.002, 0.115)], 0.04, 10)
 				_tube(b, "trim", [at + Vector3(0.0, -0.002, 0.113), at + Vector3(0.0, -0.002, 0.117)], 0.031, 10)
 	return b.commit(materials, 0.3)
@@ -382,7 +452,7 @@ func _bolt(b: MeshBuilder, at: Vector3) -> void:
 
 # --- Decals --------------------------------------------------------------------------
 
-const DECAL_LIFT := 0.002   ## Just under the door shut lines and handles.
+const DECAL_LIFT := 0.002   ## Just under the lines round the tailgate.
 
 ## `hood` picks the part that lies on the hood, which moves with it, or the rest.
 func build_decal(kind: String, hood: bool, door := false) -> ArrayMesh:
@@ -405,30 +475,33 @@ func build_decal(kind: String, hood: bool, door := false) -> ArrayMesh:
 func _hood_stripes(b: MeshBuilder, hood: bool) -> void:
 	for side in [1.0, -1.0]:
 		for band in [["decal", 0.07, 0.235], ["decal_soft", 0.255, 0.275]]:
+			var x0: float = band[1] * side
+			var x1: float = band[2] * side
 			if hood:
-				_on_hood(b, band[0], [Vector2(band[1], NOSE_Z + RAKE + 0.012), Vector2(band[2], NOSE_Z + RAKE + 0.012), Vector2(band[2], HOOD_BACK - 0.01), Vector2(band[1], HOOD_BACK - 0.01)], side)
+				_wrap(b, band[0], "Hood", "paint", Vector3.UP, [Vector2(x0, -3.0), Vector2(x1, -3.0), Vector2(x1, 0.0), Vector2(x0, 0.0)])
 				continue
-			var y := ROOF_Y + DECAL_LIFT
-			b.quad(band[0], Vector3(band[1] * side, y, ROOF_FRONT_Z), Vector3(band[2] * side, y, ROOF_FRONT_Z), Vector3(band[2] * side, y, ROOF_REAR_Z), Vector3(band[1] * side, y, ROOF_REAR_Z), Vector3.UP)
-			# Down the tailgate, above the bumper.
-			if band[0] == "decal":
-				b.quad(band[0], _rear_point(band[1] * side, -0.05, DECAL_LIFT), _rear_point(band[2] * side, -0.05, DECAL_LIFT),
-						_rear_point(band[2] * side, BELT - 0.01, DECAL_LIFT), _rear_point(band[1] * side, BELT - 0.01, DECAL_LIFT), _rear_normal())
+			_wrap(b, band[0], "Body", "roof", Vector3.UP, [Vector2(x0, -3.0), Vector2(x1, -3.0), Vector2(x1, 3.0), Vector2(x0, 3.0)], 0.0, 0.8)
+			# Down the tailgate, above the bumper, unless there's a name across it.
+			if band[0] == "decal" and rear_glass_z > 1.3:
+				_wrap(b, band[0], "Body", "paint", Vector3.BACK, [Vector2(x0, -0.06), Vector2(x1, -0.06), Vector2(x1, BELT - 0.006), Vector2(x0, BELT - 0.006)])
 
 
-## Three bands along the flanks, thinner towards the top, their ends cut at a slant.
+## Three bands along the flanks under the shoulder line, thinner towards the top,
+## their ends cut at a slant.
 func _retro_stripes(b: MeshBuilder) -> void:
-	var bands := [["decal", 0.163, 0.2, 0.0], ["decal_soft", 0.208, 0.235, 0.1], ["decal", 0.243, 0.26, 0.2]]
+	var bands := [["decal", -0.126, -0.094, 0.0], ["decal_soft", -0.087, -0.064, 0.1], ["decal", -0.057, -0.042, 0.2]]
+	# The shoulder line climbs as far as the doors.
+	var line := func(z: float) -> float: return lerpf(0.238, 0.287, clampf(inverse_lerp(NOSE_Z, WINDSHIELD_Z, z), 0.0, 1.0))
 	for side in [1.0, -1.0]:
 		for band in bands:
-			var from: float = -1.72 + band[3]
-			var to: float = 1.72 - band[3]
-			var knots := [from, WINDSHIELD_Z, to]
+			var knots := [-1.74 + band[3], WINDSHIELD_Z, tail_z - 0.195 - band[3]]
 			for i in 2:
+				var z0: float = knots[i]
+				var z1: float = knots[i + 1]
 				var slant0: float = 0.06 if i == 0 else 0.0
 				var slant1: float = -0.06 if i == 1 else 0.0
-				b.quad(band[0], _flank(knots[i], band[1], side), _flank(knots[i + 1], band[1], side),
-						_flank(knots[i + 1] + slant1, band[2], side), _flank(knots[i] + slant0, band[2], side), Vector3(side, 0.1, 0.0))
+				_wrap(b, band[0], "Body", "paint", Vector3(side, 0.0, 0.0), [Vector2(z0, line.call(z0) + band[1]), Vector2(z1, line.call(z1) + band[1]),
+						Vector2(z1 + slant1, line.call(z1 + slant1) + band[2]), Vector2(z0 + slant0, line.call(z0 + slant0) + band[2])])
 
 
 ## A mountain ridge across the doors, with a paler one behind it.
@@ -441,31 +514,37 @@ func _ridgeline(b: MeshBuilder) -> void:
 			for i in points.size() - 1:
 				var z0: float = points[i][0]
 				var z1: float = points[i + 1][0]
-				b.quad(layer[0], _door(z0, -0.243, side, layer[2]), _door(z1, -0.243, side, layer[2]),
-						_door(z1, points[i + 1][1], side, layer[2]), _door(z0, points[i][1], side, layer[2]), Vector3(side, -0.1, 0.0))
+				_wrap(b, layer[0], "Body", "paint", Vector3(side, 0.0, 0.0), [Vector2(z0, -0.243), Vector2(z1, -0.243), Vector2(z1, points[i + 1][1]), Vector2(z0, points[i][1])], layer[2])
 
 
 ## A dark-on-paint panel over the middle of the hood, like a rally car's.
 func _hood_panel(b: MeshBuilder) -> void:
 	for side in [1.0, -1.0]:
-		_on_hood(b, "decal", [Vector2(0.0, -1.8), Vector2(0.5, -1.8), Vector2(0.56, -1.72), Vector2(0.64, -0.76), Vector2(0.0, -0.76)], side)
-		_on_hood(b, "decal_soft", [Vector2(0.59, -1.72), Vector2(0.605, -1.72), Vector2(0.685, -0.76), Vector2(0.67, -0.76)], side)
+		for shape in [["decal", [Vector2(0.0, -1.8), Vector2(0.5, -1.8), Vector2(0.56, -1.72), Vector2(0.64, -0.76), Vector2(0.0, -0.76)]],
+				["decal_soft", [Vector2(0.59, -1.72), Vector2(0.605, -1.72), Vector2(0.685, -0.76), Vector2(0.67, -0.76)]]]:
+			_wrap(b, shape[0], "Hood", "paint", Vector3.UP, shape[1].map(func(p: Vector2) -> Vector2: return Vector2(p.x * side, p.y)))
 
 
-## A flat shape on the hood, its corners given as (x, z).
-func _on_hood(b: MeshBuilder, material: String, corners: Array, side: float) -> void:
-	var points := []
-	for c in corners:
-		points.append(Vector3(c.x * side, _deck(c.y) + 0.015 * (1.0 - c.x / DECK_W) + DECAL_LIFT, c.y))
-	b.fan(material, points, Vector3.UP)
-
-
-## A point on the upper flank, between the character line and the shoulder.
-func _flank(z: float, y: float, side: float) -> Vector3:
-	var shoulder := _deck(z) - 0.05
-	return _mx(Vector3(lerpf(0.885, 0.865, inverse_lerp(0.15, shoulder, y)) + DECAL_LIFT, y, z), side)
-
-
-## A point on the lower doors, between the wheel arches.
-func _door(z: float, y: float, side: float, lift: float) -> Vector3:
-	return _mx(Vector3(lerpf(0.875, 0.885, inverse_lerp(SILL + 0.05, 0.15, y)) + DECAL_LIFT + lift, y, z), side)
+## Lays a convex shape on part of the shell like a sticker, so that it follows every
+## bend. It's pressed on against `from` (one of the axes), and its corners are given
+## along the other two: (x, z) from above, (z, y) from the side, (x, y) from behind.
+## Faces that are turned further away than `least` are left alone.
+func _wrap(b: MeshBuilder, material: String, part: String, on: String, from: Vector3, outline: Array, lift := 0.0, least := 0.35) -> void:
+	var place := func(p: Vector2) -> Vector3:
+		if from.x != 0.0:
+			return Vector3(0.0, p.y, p.x)
+		return Vector3(p.x, 0.0, p.y) if from.y != 0.0 else Vector3(p.x, p.y, 0.0)
+	var corners := outline.map(place)
+	var middle := _centre(corners)
+	var planes := []
+	for i in corners.size():
+		var edge: Vector3 = corners[(i + 1) % corners.size()] - corners[i]
+		var out := edge.cross(from).normalized()
+		if out.dot(corners[i] - middle) < 0.0:
+			out = -out
+		planes.append(Plane(out, out.dot(corners[i])))
+	if from.x != 0.0:
+		planes.append(Plane(-from, -0.76))     # Only the outside, not the far side of a bed.
+	var sticker: MeshBuilder = shell[part].facing(on, from, least).take(planes)
+	sticker.shift(from * (DECAL_LIFT + lift))
+	b.add_as(material, sticker)

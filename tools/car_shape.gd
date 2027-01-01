@@ -5,92 +5,78 @@ extends RefCounted
 ## bakes them.
 ##
 ## Car space: +X right, +Y up, -Z forward (the nose), in metres. The shapes are
-## fitted to the car's physics, which they don't change: wheels at x ±0.95 and
-## z ±1.35 with radius 0.42, and the two collision boxes in car.tscn.
+## fitted to the car's physics, which they don't change: wheels at x ±0.95 with
+## radius 0.42, and the two collision boxes in car.tscn.
+##
+## The cars are the same as far as the front doors. Where the rest is depends on the
+## one that's being built (see CarSpecs).
 
 # --- Proportions -----------------------------------------------------------------
-const AXLE_Z := 1.35            ## Front axle at -AXLE_Z, rear at +AXLE_Z.
 const ARCH_RADIUS := 0.52       ## Wheel arch: roomy enough for suspension travel.
 const ARCH_Y := -0.46           ## Height of the arch centre.
 const SILL := -0.30             ## Bottom edge of the body sides.
 const BELT := 0.40              ## Top of the doors, where the glass begins.
 const HOOD_FRONT := 0.33        ## Height of the bonnet's front edge.
 const NOSE_Z := -1.955
-const TAIL_Z := 1.935
 const RAKE := 0.06              ## How far the nose and tailgate lean in at the top.
 const WINDSHIELD_Z := -0.62     ## Base of the windscreen.
 const ROOF_Y := 1.0
 const ROOF_FRONT_Z := -0.16
-const ROOF_REAR_Z := 1.68
-const REAR_GLASS_Z := 1.86
 const DECK_W := 0.80            ## Half-width of the flat top (bonnet, cabin base).
 const ROOF_W := 0.69            ## Half-width of the roof: the cabin tapers inward.
 const CABIN_BASE := BELT - 0.01
 const HOOD_BACK := -0.72        ## The hood's rear edge, where its hinges are.
 
+var specs: Dictionary = CarSpecs.of("marmot"): ## The car that's being built.
+	set(value):
+		specs = value
+		rear_axle = value.rear_axle
+		tail_z = value.tail
+		roof_rear_z = value.roof_rear
+		rear_glass_z = value.rear_glass
+var rear_axle := 1.35
+var tail_z := 1.935
+var roof_rear_z := 1.68
+var rear_glass_z := 1.86
 var materials := {}   ## Name -> Material, filled in by build_car.gd.
+var shell := {}       ## The parts modeled in Blender: name -> MeshBuilder, from read_shell().
+
+
+## Reads what art/export_car.py wrote. Materials keep their names, without the
+## ".001" Blender adds to copies.
+static func read_shell(file: String) -> Dictionary:
+	var document := GLTFDocument.new()
+	var state := GLTFState.new()
+	var error := document.append_from_file(ProjectSettings.globalize_path(file), state)
+	assert(error == OK, "Can't read %s" % file)
+	var scene := document.generate_scene(state)
+	var parts := {}
+	for node in scene.find_children("*", "MeshInstance3D", true, false):
+		var b := MeshBuilder.new()
+		var place := Transform3D.IDENTITY
+		var at := node as Node3D
+		while at:
+			place = at.transform * place
+			at = at.get_parent() as Node3D
+		for i in node.mesh.get_surface_count():
+			var arrays: Array = node.mesh.surface_get_arrays(i)
+			var corners: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			var order: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+			var name: String = node.mesh.surface_get_material(i).resource_name.get_slice(".", 0)
+			for k in range(0, order.size(), 3):
+				b._add(name, [place * corners[order[k]], place * corners[order[k + 1]], place * corners[order[k + 2]]])
+		parts[String(node.name)] = b
+	scene.free()
+	return parts
 
 
 # --- The body's surface ---------------------------------------------------------------
-
-## Where cross-sections sit along the car: the nose, nine round each wheel arch,
-## the back of the hood, the base of the windscreen, the rear window, and the tail.
-## [z, rake].
-func _body_stations() -> Array:
-	var stations := [[NOSE_Z, RAKE]]
-	var start := asin((SILL - ARCH_Y) / ARCH_RADIUS)   # where the arch meets the sill
-	for axle in [-AXLE_Z, AXLE_Z]:
-		for k in 9:
-			var a := lerpf(start, PI - start, k / 8.0)
-			stations.append([axle - ARCH_RADIUS * cos(a), 0.0])
-		if axle < 0.0:
-			stations.append([HOOD_BACK, 0.0])
-			stations.append([WINDSHIELD_Z, 0.0])
-	stations.append([REAR_GLASS_Z, 0.0])
-	stations.append([TAIL_Z, -RAKE])
-	return stations
-
-
-## Right half of the body's cross-section at z, from the top centre round to the
-## bottom centre. Over a wheel, the side's lower edge follows the arch, and an
-## inner wall closes off the wheel well. A rake leans the higher points in.
-func _body_ring(z: float, rake := 0.0) -> Array:
-	var top := _deck(z + rake)
-	var bottom := _side_bottom(z)
-	var ring := [
-		Vector3(0.0, top + 0.015, z),          # bonnet centre, very slightly crowned
-		Vector3(DECK_W, top, z),
-		Vector3(0.865, top - 0.05, z),
-		Vector3(0.885, 0.15, z),               # character line: the widest point
-		Vector3(0.875, bottom + 0.05, z),
-		Vector3(0.85, bottom, z),
-		Vector3(0.56, bottom, z),
-		Vector3(0.56, SILL, z),
-		Vector3(0.0, SILL, z),
-	]
-	if rake != 0.0:
-		for i in ring.size():
-			var p: Vector3 = ring[i]
-			p.z += rake * clampf((p.y - SILL) / (top - SILL), 0.0, 1.0)
-			ring[i] = p
-	return ring
-
 
 ## Height of the top deck: the bonnet rising to the windscreen, then the beltline.
 func _deck(z: float) -> float:
 	if z < WINDSHIELD_Z:
 		return lerpf(HOOD_FRONT, BELT, clampf(inverse_lerp(NOSE_Z + RAKE, WINDSHIELD_Z, z), 0.0, 1.0))
 	return BELT
-
-
-## Height of the lower edge of the body side: the sill, or the wheel arch.
-func _side_bottom(z: float) -> float:
-	var y := SILL
-	for axle in [-AXLE_Z, AXLE_Z]:
-		var d := absf(z - axle)
-		if d < ARCH_RADIUS:
-			y = maxf(y, ARCH_Y + sqrt(ARCH_RADIUS * ARCH_RADIUS - d * d))
-	return y
 
 
 # --- The cabin --------------------------------------------------------------------------
@@ -143,8 +129,8 @@ func _windshield_quad() -> Array:
 
 
 func _rear_window_quad() -> Array:
-	return [Vector3(DECK_W, CABIN_BASE, REAR_GLASS_Z), Vector3(-DECK_W, CABIN_BASE, REAR_GLASS_Z),
-			Vector3(-ROOF_W, ROOF_Y, ROOF_REAR_Z), Vector3(ROOF_W, ROOF_Y, ROOF_REAR_Z)]
+	return [Vector3(DECK_W, CABIN_BASE, rear_glass_z), Vector3(-DECK_W, CABIN_BASE, rear_glass_z),
+			Vector3(-ROOF_W, ROOF_Y, roof_rear_z), Vector3(ROOF_W, ROOF_Y, roof_rear_z)]
 
 
 func _windshield_hole() -> Array:
@@ -156,11 +142,15 @@ func _rear_window_hole() -> Array:
 
 
 ## Side windows as (z, y) outlines on the cabin side: front door, rear door, quarter.
+## A single cab only has the first.
 func _side_windows() -> Array:
 	var y0 := BELT + 0.05
 	var y1 := ROOF_Y - 0.055
+	var front := [Vector2(_a_pillar_z(y0) + 0.08, y0), Vector2(0.44, y0), Vector2(0.44, y1), Vector2(_a_pillar_z(y1) + 0.08, y1)]
+	if rear_glass_z < 1.3:
+		return [front]
 	return [
-		[Vector2(_a_pillar_z(y0) + 0.08, y0), Vector2(0.44, y0), Vector2(0.44, y1), Vector2(_a_pillar_z(y1) + 0.08, y1)],
+		front,
 		[Vector2(0.56, y0), Vector2(1.30, y0), Vector2(1.30, y1), Vector2(0.56, y1)],
 		[Vector2(1.38, y0), Vector2(_d_pillar_z(y0) - 0.09, y0), Vector2(_d_pillar_z(y1) - 0.09, y1), Vector2(1.38, y1)],
 	]
@@ -171,7 +161,7 @@ func _a_pillar_z(y: float) -> float:
 
 
 func _d_pillar_z(y: float) -> float:
-	return lerpf(REAR_GLASS_Z, ROOF_REAR_Z, inverse_lerp(CABIN_BASE, ROOF_Y, y))
+	return lerpf(rear_glass_z, roof_rear_z, inverse_lerp(CABIN_BASE, ROOF_Y, y))
 
 
 # --- The driver's door ---------------------------------------------------------------------
@@ -209,34 +199,6 @@ func _side_point(z: float, y: float, side: float, lift: float) -> Vector3:
 	var x := lerpf(DECK_W, ROOF_W, inverse_lerp(CABIN_BASE, ROOF_Y, y))
 	var normal := Vector3(ROOF_Y - CABIN_BASE, DECK_W - ROOF_W, 0.0).normalized()
 	return _mx(Vector3(x, y, z) + normal * lift, side)
-
-
-func _front_normal() -> Vector3:
-	return Vector3(0.0, RAKE, -(HOOD_FRONT - SILL)).normalized()
-
-
-func _rear_normal() -> Vector3:
-	return Vector3(0.0, RAKE, BELT - SILL).normalized()
-
-
-## A point on the raked front fascia at (x, y), lifted off it by `lift`.
-func _front_point(x: float, y: float, lift: float) -> Vector3:
-	var t := clampf((y - SILL) / (HOOD_FRONT - SILL), 0.0, 1.0)
-	return Vector3(x, y, NOSE_Z + RAKE * t) + _front_normal() * lift
-
-
-## A point on the raked tailgate at (x, y), lifted off it by `lift`.
-func _rear_point(x: float, y: float, lift: float) -> Vector3:
-	var t := clampf((y - SILL) / (BELT - SILL), 0.0, 1.0)
-	return Vector3(x, y, TAIL_Z - RAKE * t) + _rear_normal() * lift
-
-
-func _front_rect(b: MeshBuilder, material: String, x0: float, x1: float, y0: float, y1: float, lift: float) -> void:
-	b.quad(material, _front_point(x0, y0, lift), _front_point(x1, y0, lift), _front_point(x1, y1, lift), _front_point(x0, y1, lift), _front_normal())
-
-
-func _rear_rect(b: MeshBuilder, material: String, x0: float, x1: float, y0: float, y1: float, lift: float) -> void:
-	b.quad(material, _rear_point(x0, y0, lift), _rear_point(x1, y0, lift), _rear_point(x1, y1, lift), _rear_point(x0, y1, lift), _rear_normal())
 
 
 ## Shrinks a quad [bottom-left, bottom-right, top-right, top-left] inside its frame.
@@ -414,6 +376,21 @@ class MeshBuilder:
 	func fan(material: String, points: Array, outward: Vector3) -> void:
 		for i in range(1, points.size() - 1):
 			tri(material, points[0], points[i], points[i + 1], outward)
+
+	## A copy of the faces of one material that look roughly `toward`.
+	func facing(material: String, toward: Vector3, least: float) -> MeshBuilder:
+		var found := MeshBuilder.new()
+		var corners: PackedVector3Array = _faces.get(material, PackedVector3Array())
+		for i in range(0, corners.size(), 3):
+			if (corners[i + 2] - corners[i]).cross(corners[i + 1] - corners[i]).normalized().dot(toward) > least:
+				found._add(material, [corners[i], corners[i + 1], corners[i + 2]])
+		return found
+
+	## Everything in another builder, all of it in one material.
+	func add_as(material: String, other: MeshBuilder) -> void:
+		for name in other._order:
+			for i in range(0, other._faces[name].size(), 3):
+				_add(material, [other._faces[name][i], other._faces[name][i + 1], other._faces[name][i + 2]])
 
 	## Moves everything built so far.
 	func shift(by: Vector3) -> void:

@@ -1,7 +1,8 @@
 extends SceneTree
-## Bakes the SUV and everything that can be fitted to it into res://models/,
-## where scenes/car.tscn and scripts/car_style.gd pick them up. Re-run after
-## changing anything here or in the car_*.gd files next to it:
+## Bakes the cars and everything that can be fitted to them into res://models/,
+## where CarSpecs.model() and scripts/car_style.gd pick them up. Re-run after
+## changing anything here, in the car_*.gd files next to it, or in the model made in
+## Blender (after art/export_car.py has written that out):
 ##
 ##   Godot --headless --path . --script res://tools/build_car.gd
 ##
@@ -20,53 +21,27 @@ var materials := {}
 
 func _initialize() -> void:
 	for folder in ["materials", "wheels", "extras", "engine", "interior", "chassis"]:
-		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(OUT + folder))
+		_folder(folder)
 	_make_materials()
+	for id: String in CarSpecs.ALL:
+		_build_car(id)
 
-	var body := Body.new()
-	body.materials = materials
-	var shell := body.build_body()
-	_save(shell.body, "suv_body.res")
-	_save(shell.door, "suv_door.res")
-	_save(body.build_hood(), "suv_hood.res")
-	_save(body.build_glass(false), "suv_glass.res")
-	_save(body.build_glass(true), "suv_door_glass.res")
-	_save(body.build_headlight(-1.0), "suv_headlight_l.res")
-	_save(body.build_headlight(1.0), "suv_headlight_r.res")
-	_save(body.build_taillights(), "suv_taillights.res")
-
-	var wheels := Wheels.new()
-	wheels.materials = materials
+	var wheels: RefCounted = _maker(Wheels)
 	for kind in ["all_terrain", "mud", "road", "bar", "sand"]:
 		_save(wheels.build_tire(kind), "wheels/tire_%s.res" % kind)
 	for kind in ["trail", "steel", "beadlock", "twin", "turbine", "classic"]:
 		_save(wheels.build_rim(kind), "wheels/rim_%s.res" % kind)
 
-	var extras := Extras.new()
-	extras.materials = materials
-	_save(extras.build_rack(), "extras/roof_rack.res")
-	for kind in ["lights", "gear", "tent"]:
-		_save(extras.build_rack(kind), "extras/roof_%s.res" % kind)
+	var extras: RefCounted = _maker(Extras)
 	for kind in ["bull", "winch"]:
 		_save(extras.build_bar(kind), "extras/front_%s.res" % kind)
+	_save(extras.build_winch_drum(), "extras/winch_drum.res")
+	_save(extras.build_winch_hook(), "extras/winch_hook.res")
 	_save(extras.build_snorkel(), "extras/snorkel.res")
-	_save(extras.build_ladder(), "extras/ladder.res")
-	_save(extras.build_mud_flaps(), "extras/mud_flaps.res")
-	for kind in ["standard", "sport", "straight"]:
-		_save(extras.build_exhaust(kind), "extras/exhaust_%s.res" % kind)
 	for kind in ["engine", "gearbox"]:
 		_save(extras.build_skid_plate(kind), "extras/skid_%s.res" % kind)
-	for kind in ["stripes", "retro", "ridge", "hood"]:
-		if kind != "hood":
-			_save(extras.build_decal(kind, false), "extras/decal_%s.res" % kind)
-		if kind in ["retro", "ridge"]:
-			_save(extras.build_decal(kind, false, true), "extras/decal_%s_door.res" % kind)
-		if kind in ["stripes", "hood"]:
-			_save(extras.build_decal(kind, true), "extras/decal_%s_hood.res" % kind)
 
-	var chassis := Under.new()
-	chassis.materials = materials
-	_save(chassis.build_frame(), "chassis/frame.res")
+	var chassis: RefCounted = _maker(Under)
 	for front in [true, false]:
 		var end := "front" if front else "rear"
 		_save(chassis.build_axle(front), "chassis/axle_%s.res" % end)
@@ -81,8 +56,7 @@ func _initialize() -> void:
 	_save(chassis.build_joint(false), "chassis/joint.res")
 	_save(chassis.build_joint(true), "chassis/joint_sleeve.res")
 
-	var engine := UnderHood.new()
-	engine.materials = materials
+	var engine: RefCounted = _maker(UnderHood)
 	_save(engine.build_fittings(), "engine/fittings.res")
 	_save(engine.build_fan(), "engine/fan.res")
 	_save(engine.build_crank_pulley(), "engine/pulley.res")
@@ -97,16 +71,11 @@ func _initialize() -> void:
 			for boost in 3:
 				_save(engine.build_air(kind, free == 1, boost), "engine/%s_air_%d_%d.res" % [kind, free, boost])
 
-	var inside := Inside.new()
-	inside.materials = materials
-	var lining := inside.build_lining()
-	_save(lining.lining, "interior/lining.res")
-	_save(lining.door, "interior/door.res")
+	var inside: RefCounted = _maker(Inside)
+	_save(inside.build_lining().door, "interior/door.res")
 	_save(inside.build_dash(), "interior/dash.res")
 	_save(inside.build_console(false), "interior/console_auto.res")
 	_save(inside.build_console(true), "interior/console_manual.res")
-	for kind in ["standard", "sport", "captain"]:
-		_save(inside.build_seats(kind), "interior/seats_%s.res" % kind)
 	for kind in ["standard", "sport", "classic", "rally", "truck"]:
 		_save(inside.build_wheel(kind), "interior/wheel_%s.res" % kind)
 	for kind in ["standard", "ball", "wood", "handle"]:
@@ -115,23 +84,78 @@ func _initialize() -> void:
 	_save(inside.build_low_lever(), "interior/low_lever.res")
 	_save(inside.build_lock_switch(false), "interior/lock_switch.res")
 	_save(inside.build_lock_switch(true), "interior/lock_light.res")
+	for part in ["plate", "lever", "light"]:
+		_save(inside.build_winch_part(part), "interior/winch_%s.res" % part)
 	_save(inside.build_handbrake(), "interior/handbrake.res")
 	_save(inside.build_pedal(true), "interior/pedal_gas.res")
 	_save(inside.build_pedal(false), "interior/pedal.res")
 	_save(inside.build_needle(), "interior/needle.res")
 	for kind in ["compass", "tilt", "dog", "cactus"]:
-		var item := inside.build_dash_item(kind)
+		var item: Array = inside.build_dash_item(kind)
 		_save(item[0], "interior/item_%s.res" % kind)
 		if kind != "tilt":
 			_save(item[1], "interior/item_%s_moving.res" % kind)
 	_save(inside.build_tilt_car(false), "interior/tilt_back.res")
-	_save(inside.build_tilt_car(true), "interior/tilt_side.res")
 	for kind in ["pine", "dice", "bell"]:
 		_save(inside.build_charm(kind), "interior/charm_%s.res" % kind)
 	_save(inside.build_radio(), "interior/radio.res")
 	_save(inside.build_cup(), "interior/cup.res")
-	_save(inside.build_cargo(), "interior/cargo.res")
 	quit()
+
+
+## Everything that depends on which car it's for (see CarSpecs), into its own folder.
+func _build_car(id: String) -> void:
+	for folder in ["", "/extras", "/interior", "/chassis"]:
+		_folder(id + folder)
+	var body: RefCounted = _maker(Body, id)
+	var parts: Dictionary = body.build_body()
+	_save(parts.body, id + "/body.res")
+	_save(parts.door, id + "/door.res")
+	_save(body.build_hood(), id + "/hood.res")
+	_save(body.build_glass(false), id + "/glass.res")
+	_save(body.build_glass(true), id + "/door_glass.res")
+	_save(body.build_headlight(-1.0), id + "/headlight_l.res")
+	_save(body.build_headlight(1.0), id + "/headlight_r.res")
+	_save(body.build_taillights(), id + "/taillights.res")
+
+	var extras: RefCounted = _maker(Extras, id)
+	_save(extras.build_rack(), id + "/extras/roof_rack.res")
+	for kind in ["lights", "gear", "tent"]:
+		_save(extras.build_rack(kind), id + "/extras/roof_%s.res" % kind)
+	if CarSpecs.of(id).has_ladder:
+		_save(extras.build_ladder(), id + "/extras/ladder.res")
+	_save(extras.build_mud_flaps(), id + "/extras/mud_flaps.res")
+	for kind in ["standard", "sport", "straight"]:
+		_save(extras.build_exhaust(kind), id + "/extras/exhaust_%s.res" % kind)
+	for kind in ["stripes", "retro", "ridge", "hood"]:
+		if kind != "hood":
+			_save(extras.build_decal(kind, false), id + "/extras/decal_%s.res" % kind)
+		if kind in ["retro", "ridge"]:
+			_save(extras.build_decal(kind, false, true), id + "/extras/decal_%s_door.res" % kind)
+		if kind in ["stripes", "hood"]:
+			_save(extras.build_decal(kind, true), id + "/extras/decal_%s_hood.res" % kind)
+
+	_save(_maker(Under, id).build_frame(), id + "/chassis/frame.res")
+	var inside: RefCounted = _maker(Inside, id)
+	_save(inside.build_lining().lining, id + "/interior/lining.res")
+	for kind in ["standard", "sport", "captain"]:
+		_save(inside.build_seats(kind), id + "/interior/seats_%s.res" % kind)
+	_save(inside.build_tilt_car(true), id + "/interior/tilt_side.res")
+	_save(inside.build_cargo(), id + "/interior/cargo.res")
+
+
+## One of the car_*.gd builders, for one of the cars.
+func _maker(script: GDScript, id := "marmot") -> RefCounted:
+	var maker: RefCounted = script.new()
+	maker.materials = materials
+	maker.specs = CarSpecs.of(id)
+	if script == Body or script == Extras:
+		maker.shell = Body.read_shell(maker.specs.shell)
+	return maker
+
+
+func _folder(name: String) -> void:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(OUT + name))
 
 
 # --- Materials ---------------------------------------------------------------------

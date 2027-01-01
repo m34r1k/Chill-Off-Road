@@ -14,11 +14,15 @@ signal shifted               ## A gear went in.
 signal blew_off              ## The turbo let its pressure go.
 signal popped                ## Unburnt fuel went off in the exhaust.
 signal missed                ## A damaged engine skipped a beat.
+signal started(worked: bool) ## The starter motor has let go of the engine, running or not.
+signal stopped               ## The engine was turned off.
 signal slipped               ## A worn gearbox let go of its gear for a moment.
 
 const RPM := 60.0 / TAU      ## From radians per second.
 const EFFICIENCY := 0.88     ## What's left of the torque after all those gears.
 const TIRE_RADIUS := 0.42
+const CRANKS := 0.75         ## How long a healthy engine takes to start (s).
+const CRANK_RPM := 230.0
 
 ## Torque (Nm) at each engine speed (rpm). `inertia` is the flywheel (kg m²),
 ## `final` how short the axles are geared to suit it, `mass` how much heavier
@@ -82,6 +86,8 @@ var diffs := [0, 0]             ## Which of DIFFS the front and the rear axle ha
 var rpm := 700.0
 var gear := 1                   ## -1 reverse, 1 and up forward.
 var low := false                ## Low range: slower and stronger.
+var running := true             ## Whether the engine is on. See switch_engine().
+var cranking := 0.0             ## Time left on the starter motor.
 var throttle := 0.0             ## What the engine really gets: cut while shifting.
 var effort := 0.0               ## How hard it's working, 0..1 (for the sound).
 var boost := 0.0                ## Turbo pressure, 0..1.
@@ -100,6 +106,7 @@ var _intake := false
 var _exhaust := 0
 var _boost_kind := 0
 var _tune := 0
+var _flare := 0.0               # Time left of revving up as it catches.
 var _stall := 0.0               # How much the converter takes in per (rad/s)² (Nm).
 var _shifting := 0.0
 var _shift_length := 0.3
@@ -196,6 +203,29 @@ func ratio(in_gear := gear) -> float:
 	return own * final * (low_ratio if low else 1.0)
 
 
+## Turns the engine off, or has the starter turn it. A weak one takes longer to catch.
+func switch_engine() -> void:
+	if running:
+		running = false
+		stopped.emit()
+	elif cranking <= 0.0:
+		cranking = CRANKS * (1.0 + 1.6 * (1.0 - power))
+
+
+## Lets go of the key before the engine has caught.
+func stop_cranking() -> void:
+	cranking = 0.0
+
+
+func _crank(delta: float) -> void:
+	cranking -= delta
+	if cranking <= 0.0:
+		cranking = 0.0
+		running = power > 0.0
+		_flare = 0.22 if running else 0.0
+		started.emit(running)
+
+
 func is_shifting() -> bool:
 	return _shifting > 0.0
 
@@ -263,6 +293,10 @@ func step(pedal: float, way: int, parked: bool, wheel_rate: float, ground_rate: 
 	elif automatic and gear > 0 and not parked:
 		_choose_gear(pedal, ground_rate, gaining)
 
+	if cranking > 0.0:
+		_crank(delta)
+	if not running:
+		pedal = 0.0
 	throttle = pedal
 	if is_shifting():
 		throttle = minf(pedal, 0.15)
@@ -275,7 +309,7 @@ func step(pedal: float, way: int, parked: bool, wheel_rate: float, ground_rate: 
 	var omega := rpm / RPM
 	var total := ratio()
 	var turning := wheel_rate * total      # How fast the wheels would have the engine turn.
-	var open := parked or broken or power <= 0.0 or _slipping > 0.0 or (is_shifting() and _shifting > _shift_length * (0.75 if automatic else 0.45))
+	var open := parked or broken or not running or power <= 0.0 or _slipping > 0.0 or (is_shifting() and _shifting > _shift_length * (0.75 if automatic else 0.45))
 	var low_limit := idle / RPM * (1.02 if low or not automatic else 1.25)
 	if locked and (open or turning < low_limit):
 		locked = false
@@ -343,8 +377,14 @@ func _engine_torque(amount: float, delta: float) -> float:
 	if _limiter > 0.0 or _missing > 0.0:
 		amount = 0.0
 	var friction := peak_torque * (0.05 + 0.022 * rpm / 1000.0)
-	if power <= 0.0:
+	if cranking > 0.0:
+		# Slower each time a cylinder squeezes its air.
+		return (CRANK_RPM * (1.0 + 0.3 * sin(cranking * 44.0)) - rpm) / RPM * _inertia * 14.0
+	if power <= 0.0 or not running:
 		return -friction if rpm > 1.0 else 0.0
+	if _flare > 0.0:
+		_flare -= delta
+		return peak_torque * 0.35 * power
 	var torque := full_torque(rpm, boost) * amount * power - friction * (1.0 - amount)
 	# The idle control feeds in just enough to keep it from stalling.
 	if rpm < idle * 1.1:

@@ -12,6 +12,7 @@ extends Node3D
 var _waiting_for_ground := true
 var _travelling := false
 var _cover: ColorRect
+var _blink: Tween            # While the screen is dark for the car to be set upright.
 
 
 func _ready() -> void:
@@ -30,8 +31,11 @@ func _ready() -> void:
 	_camera.snap()
 	_atmosphere.view_distance = _world.view_distance()
 	(_car.get_node("Interior") as CarInterior).atmosphere = _atmosphere
+	(_car.get_node("Winch") as Winch).world = _world
+	(_car.get_node("Winch") as Winch).vegetation = $Vegetation
 	_world.origin_shifted.connect(_on_origin_shifted)
 	_map.travel_requested.connect(_fast_travel)
+	_car.righting.connect(_set_car_upright)
 
 	# A dark cover hides the world until the ground has loaded (at the start
 	# and after fast travel).
@@ -63,12 +67,29 @@ func _process(_delta: float) -> void:
 		_car.recover()
 
 
+## Goes dark, puts the car back on its wheels, gives it a moment to settle on its
+## springs, and comes back.
+func _set_car_upright() -> void:
+	if _travelling: # already going dark, and about to be put down somewhere else
+		return
+	if _blink:
+		_blink.kill()
+	# Carries on if the menu pauses the game meanwhile, or that would be dark too.
+	_blink = create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	_blink.tween_property(_cover, "color:a", 1.0, 0.3)
+	_blink.tween_callback(_car.set_upright)
+	_blink.tween_interval(0.4)
+	_blink.tween_property(_cover, "color:a", 0.0, 0.6)
+
+
 ## Fades out, moves the car to `target` (world position) facing `yaw`, and
 ## fades back in once the ground there has loaded.
 func _fast_travel(target: Vector3, yaw: float) -> void:
 	if _travelling or _waiting_for_ground:
 		return
 	_travelling = true
+	if _blink:
+		_blink.kill()
 	var fade := create_tween()
 	fade.tween_property(_cover, "color:a", 1.0, 0.4)
 	fade.tween_callback(_arrive.bind(target, yaw))

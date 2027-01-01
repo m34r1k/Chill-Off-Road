@@ -23,6 +23,8 @@ const LOCK_SWITCH_APART := 0.031
 const LEVER_AT := Vector3(-0.03, -0.035, -0.07)
 const LEVER_LENGTH := 0.155
 const LOW_LEVER_AT := Vector3(0.07, -0.03, -0.05)
+const WINCH_LEVER_AT := Vector3(-0.066, 0.045, -0.198)  ## On the slope where the console rises to the dashboard.
+const WINCH_LEVER_TILT := 0.5
 const HANDBRAKE_AT := Vector3(-0.07, 0.035, 0.31)
 const PEDALS_AT := [Vector3(-0.26, 0.0, -0.53), Vector3(-0.37, 0.0, -0.53), Vector3(-0.47, 0.0, -0.53)]  ## Gas, brake, clutch.
 

@@ -97,7 +97,9 @@ var _car: Car
 var _dents: CarDents
 var _sound: EngineSound
 var _door: Node3D
+var _door_parts: Array[MeshInstance3D] = []  # Its outside, its inside and its glass.
 var _door_decal: MeshInstance3D
+var _lining: MeshInstance3D
 var _seats: MeshInstance3D
 var _console: MeshInstance3D
 var _cargo: MeshInstance3D
@@ -107,6 +109,9 @@ var _knob: MeshInstance3D
 var _low_lever: MeshInstance3D
 var _switches: Array[MeshInstance3D] = []  # For the diff lockers, front and rear.
 var _switch_lights: Array[StandardMaterial3D] = []
+var _winch_plate: MeshInstance3D           # The winch's controls: fitted together with the winch.
+var _winch_lever: MeshInstance3D
+var _winch_light: StandardMaterial3D
 var _handbrake: MeshInstance3D
 var _pedals: Array[MeshInstance3D] = []
 var _needles: Array[MeshInstance3D] = []
@@ -151,6 +156,7 @@ var _nod_speed := Vector2.ZERO
 var _north := 0.0
 var _north_speed := 0.0
 var _until_text := 0.0
+var _lit := 1.0
 
 
 func _ready() -> void:
@@ -159,23 +165,21 @@ func _ready() -> void:
 	_dents = _car.get_node("Dents")
 	_sound = _car.get_node("EngineSound")
 	# Everything a crash can bend goes through CarDents.
-	_dents.wear(_mesh(self), _load("lining"))
+	_lining = _mesh(self)
 	_dents.wear(_mesh(self), _load("dash"))
 	_seats = _mesh(self)
 	_console = _mesh(self)
 	_cargo = _mesh(self)
-	_dents.wear(_cargo, _load("cargo"))
 	_door = Node3D.new()
 	_door.position = CabinLayout.DOOR_HINGE
 	add_child(_door)
-	for part: Mesh in [preload("res://models/suv_door.res"), _load("door"), preload("res://models/suv_door_glass.res")]:
+	for i in 3:
 		var node := _mesh(_door)
 		node.position = -CabinLayout.DOOR_HINGE
-		_dents.wear(node, part)
-		if part == preload("res://models/suv_door.res"):
-			node.layers = 1
-		if part == preload("res://models/suv_door_glass.res"):
-			node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_door_parts.append(node)
+	_dents.wear(_door_parts[1], _load("door"))
+	_door_parts[0].layers = 1
+	_door_parts[2].cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_door_decal = _mesh(_door)
 	_door_decal.position = -CabinLayout.DOOR_HINGE
 
@@ -190,6 +194,12 @@ func _ready() -> void:
 		var light := _small(_switches[axle], "lock_light")
 		_switch_lights.append(light.mesh.surface_get_material(0).duplicate())
 		light.material_override = _switch_lights[axle]
+	_winch_plate = _small(self, "winch_plate")
+	_winch_lever = _small(_winch_plate, "winch_lever")
+	_winch_lever.position = Vector3(0.0, 0.0, 0.006)
+	var lamp := _small(_winch_plate, "winch_light")
+	_winch_light = lamp.mesh.surface_get_material(0).duplicate()
+	lamp.material_override = _winch_light
 	_handbrake = _small(self, "handbrake")
 	for i in 3:
 		_pedals.append(_small(self, "pedal_gas" if i == 0 else "pedal"))
@@ -197,7 +207,7 @@ func _ready() -> void:
 	_item = _small(self)
 	_item_moving = _small(_item)
 	for i in 2:
-		_tilts.append(_small(_item, "tilt_back" if i == 0 else "tilt_side"))
+		_tilts.append(_small(_item, "tilt_back" if i == 0 else ""))
 	_charm = _small(self)
 	_radio = _small(self, "radio")
 	_cup = _small(self, "cup")
@@ -290,7 +300,14 @@ func apply_settings() -> void:
 			news = key
 			if not first:
 				_arrive(key)
-	_dents.wear(_seats, _load("seats_" + _chosen(SEATS, "cabin_seats")[1]))
+	_dents.wear(_lining, CarSpecs.model("interior/lining.res"))
+	_dents.wear(_door_parts[0], CarSpecs.model("door.res"))
+	_dents.wear(_door_parts[2], CarSpecs.model("door_glass.res"))
+	_dents.wear(_cargo, CarSpecs.model("interior/cargo.res"))
+	# Outside, the lights in the cabin don't reach it.
+	_cargo.layers = 1 | LAYER if CarSpecs.now().cargo == Vector3.ZERO else 1
+	_tilts[1].mesh = CarSpecs.model("interior/tilt_side.res")
+	_dents.wear(_seats, CarSpecs.model("interior/seats_%s.res" % _chosen(SEATS, "cabin_seats")[1]))
 	_wheel.mesh = _load("wheel_" + _chosen(WHEELS, "cabin_wheel")[1])
 	_knob.mesh = _load("knob_" + _chosen(KNOBS, "shift_knob")[1])
 	_knob.position.y = CabinLayout.LEVER_LENGTH if _knob.get_meta("dropping", false) == false else _knob.position.y
@@ -304,6 +321,7 @@ func apply_settings() -> void:
 	for axle in 2:
 		_switches[axle].visible = Settings.read("diff_front" if axle == 0 else "diff_rear") == Drivetrain.LOCKER
 		_signs[axle * 2].visible = _switches[axle].visible
+	_winch_plate.visible = Winch.is_fitted()
 	_cup.visible = Settings.read("cup")
 	var item: String = _chosen(DASH_ITEMS, "dash_item")[1]
 	_item.mesh = _load("item_" + item) if item else null
@@ -428,6 +446,10 @@ func _process(delta: float) -> void:
 		_switches[axle].rotation.x = move_toward(_switches[axle].rotation.x, lerpf(0.05, -0.45, on), delta * 5.0)
 		_switch_lights[axle].emission_energy_multiplier = lerpf(0.0, 3.0, on)
 		_switch_lights[axle].albedo_color = Color(0.75, 0.13, 0.05) * lerpf(0.15, 1.0, on)
+	var winch := _car.get_node("Winch") as Winch
+	_winch_lever.rotation.x = move_toward(_winch_lever.rotation.x, winch.motor * 0.38, delta * 4.0)
+	_winch_light.emission_energy_multiplier = 3.0 if winch.is_hooked() else 0.0
+	_winch_light.albedo_color = Color(0.75, 0.13, 0.05) * (1.0 if winch.is_hooked() else 0.15)
 	var lit := [drive.diff_locked[0], drive.low, drive.diff_locked[1]]
 	for i in 3:
 		var color := (Color(1.0, 0.6, 0.14) if lit[i] else Color(0.27, 0.265, 0.255)).lerp(Color(0.02, 0.02, 0.02), _burnt)
@@ -557,7 +579,9 @@ func _reflect() -> void:
 func _shine() -> void:
 	var dark := atmosphere.darkness() if atmosphere else 0.0
 	glow_material.emission = _dial_color()
-	var works := 1.0 - _burnt
+	# With the engine off only the battery is left to light them.
+	_lit = move_toward(_lit, 1.0 if _car.drivetrain.running else 0.3, get_process_delta_time() * 2.5)
+	var works := (1.0 - _burnt) * _lit
 	glow_material.albedo_color = Color(0.72, 0.71, 0.68).lerp(_dial_color(), 0.35).lerp(SCORCHED, _burnt)
 	glow_material.emission_energy_multiplier = lerpf(0.35, 1.5, dark) * works
 	needle_material.emission_energy_multiplier = lerpf(0.4, 1.7, dark) * works
@@ -621,6 +645,7 @@ func _place_still_things() -> void:
 	_lever.position = _dents.where(CabinLayout.LEVER_AT)
 	_low_lever.position = _dents.where(CabinLayout.LOW_LEVER_AT)
 	_handbrake.position = _dents.where(CabinLayout.HANDBRAKE_AT)
+	_winch_plate.transform = Transform3D(Basis(Vector3.RIGHT, CabinLayout.WINCH_LEVER_TILT), _dents.where(CabinLayout.WINCH_LEVER_AT))
 	for axle in 2:
 		_switches[axle].position = _dents.where(CabinLayout.LOCK_SWITCHES_AT + Vector3(CabinLayout.LOCK_SWITCH_APART * (1.0 if axle == 1 else -1.0), 0.0, 0.0))
 	for i in 3:
@@ -716,6 +741,12 @@ func _label(pixel: float, size: int) -> Label3D:
 
 static func _load(file: String) -> Mesh:
 	return load(FOLDER + file + ".res")
+
+
+## What the camera should look at for a setting (see SPOTS). Some of it is elsewhere
+## on some cars.
+static func spot(key: String) -> Array:
+	return CarSpecs.now().spots.get(key, SPOTS[key])
 
 
 static func _chosen(options: Array, key: String) -> Variant:

@@ -21,7 +21,7 @@ const METERS_PER_MILE := 1609.344
 
 ## Every setting, by menu tab, with its default.
 const DEFAULTS := {
-	"game": {"mode": 1}, # on the General tab, but resetting that leaves it alone
+	"game": {"mode": 0}, # on the General tab, but resetting that leaves it alone
 	"general": {
 		"speed_unit": 0, "distance_unit": 0, "clock": 0,
 		"fov": 65.0, "camera_shake": 1.0, "volume": 0.8, "engine_volume": 1.0,
@@ -39,7 +39,8 @@ const DEFAULTS := {
 		"info_time": true, "info_heading": true, "info_height": true,
 		"info_biome": true, "info_ground": false, "info_driven": false,
 	},
-	# The car itself. Lists of names and colours are in CarStyle.
+	"garage": {"car": "marmot"}, # which of Garage.cars is being driven
+	# The car itself. Lists of names and colours are in CarStyle. Each car has its own.
 	"tuning": {
 		"tire_pressure": 28.0,   # psi
 		"tire": 0, "tire_marks": 0, "rim": 0, "rim_color": 0,
@@ -64,6 +65,8 @@ const DEFAULTS := {
 
 static var path := "user://settings.cfg"
 static var _values := {}
+static var _parked := {}     # Car -> tuning, for the cars that aren't being driven.
+static var _saved := {}      # Car -> setups the player has saved, as [{"name", "values"}].
 
 
 static func read(key: String) -> Variant:
@@ -79,10 +82,36 @@ static func put(key: String, value: Variant) -> void:
 	_notify()
 
 
-static func reset(tab: String) -> void:
+## Several at once, so everything only has to adapt once.
+static func put_all(values: Dictionary) -> void:
 	read("fov") # make sure everything is loaded
-	_values.merge(DEFAULTS[tab], true)
+	_values.merge(values, true)
 	_notify()
+
+
+static func reset(tab: String) -> void:
+	put_all(Garage.stock(Garage.current()) if tab == "tuning" else DEFAULTS[tab])
+
+
+## The player's own setups for a car. Changing the list changes what's saved.
+static func saved_setups(car: String) -> Array:
+	read("fov")
+	if not _saved.has(car):
+		_saved[car] = []
+	return _saved[car]
+
+
+## Parks this car with its tuning, and takes the other one's (or `stock`, the first time).
+static func switch_car(car: String, stock: Dictionary) -> void:
+	var tuning := {}
+	for key in DEFAULTS["tuning"]:
+		tuning[key] = read(key)
+	_parked[_values["car"]] = tuning
+	var next := stock.duplicate()
+	next.merge(_parked.get(car, {}), true)
+	_parked.erase(car)
+	next["car"] = car
+	put_all(next)
 
 
 static func save() -> void:
@@ -90,17 +119,25 @@ static func save() -> void:
 	for tab in DEFAULTS:
 		for key in DEFAULTS[tab]:
 			config.set_value(tab, key, read(key))
+	config.set_value("garage", "parked", _parked)
+	config.set_value("garage", "saved", _saved)
 	config.save(path)
 
 
 static func _load() -> void:
 	var config := ConfigFile.new()
-	config.load(path) # a missing file just leaves the defaults
+	var played_before := config.load(path) == OK # a missing file just leaves the defaults
 	for tab in DEFAULTS:
 		for key in DEFAULTS[tab]:
 			var fallback: Variant = DEFAULTS[tab][key]
 			var value: Variant = config.get_value(tab, key, fallback)
 			_values[key] = value if typeof(value) == typeof(fallback) else fallback
+	_parked = config.get_value("garage", "parked", {})
+	_saved = config.get_value("garage", "saved", {})
+	# New players start in Chill mode. Anyone who played before there were modes
+	# is used to damage, and keeps it.
+	if played_before and not config.has_section_key("game", "mode"):
+		_values["mode"] = MODES.find("Real")
 
 
 static func _notify() -> void:

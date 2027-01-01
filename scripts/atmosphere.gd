@@ -7,7 +7,6 @@ extends Node
 enum Weather { CLEAR, MISTY, RAIN }
 const WEATHER_NAMES := ["Clear", "Misty", "Rain"]
 
-const SETTINGS_PATH := "user://atmosphere.cfg"
 
 const PRESETS := {
 	"Dawn": 6.25,
@@ -126,18 +125,23 @@ func snap() -> void:
 	_apply()
 
 
+## Next to the other settings, which tests keep somewhere else.
+static func _settings_path() -> String:
+	return Settings.path.get_base_dir().path_join("atmosphere.cfg")
+
+
 func save_settings() -> void:
 	var config := ConfigFile.new()
 	config.set_value("atmosphere", "time_of_day", time_of_day)
 	config.set_value("atmosphere", "flow", flow)
 	config.set_value("atmosphere", "cloud_coverage", cloud_coverage)
 	config.set_value("atmosphere", "weather", weather)
-	config.save(SETTINGS_PATH)
+	config.save(_settings_path())
 
 
 func load_settings() -> void:
 	var config := ConfigFile.new()
-	if config.load(SETTINGS_PATH) != OK:
+	if config.load(_settings_path()) != OK:
 		return
 	time_of_day = config.get_value("atmosphere", "time_of_day", time_of_day)
 	flow = config.get_value("atmosphere", "flow", flow)

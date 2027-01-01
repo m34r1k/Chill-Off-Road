@@ -55,7 +55,7 @@ func _ready() -> void:
 	_decal = _mesh(_hood, null)
 	for part in [_panel, _decal]:
 		part.position = -HINGE
-	_dents.wear(_panel, preload("res://models/suv_hood.res"), true)
+	_dents.wear(_panel, CarSpecs.model("hood.res"), true)
 	_simple = _mesh(self, null)
 	_dents.wear(_simple, preload("res://models/engine/simple.res"))
 	_simple.visible = false
@@ -88,6 +88,7 @@ func is_open() -> bool:
 
 
 func apply_settings() -> void:
+	_dents.wear(_panel, CarSpecs.model("hood.res"), true)
 	if _detail:
 		_fit(true)
 

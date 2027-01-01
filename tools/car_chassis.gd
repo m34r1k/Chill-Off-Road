@@ -13,7 +13,8 @@ func build_frame() -> ArrayMesh:
 	var b := MeshBuilder.new()
 	for side in [1.0, -1.0]:
 		_rail(b, side)
-	for z in [-1.79, 0.42, 1.04, 1.78]:
+	var longer := rear_axle - Place.AXLE_Z
+	for z in [-1.79, 0.42, 1.04, tail_z - 0.155] + ([1.45] if longer > 0.0 else []):
 		_chamfer_box(b, "case", Vector3(0.0, -0.322, z), Vector3(1.0, 0.044, 0.075), 0.01)
 	_engine(b)
 	_gearbox(b)
@@ -24,12 +25,11 @@ func build_frame() -> ArrayMesh:
 
 ## One side of the ladder, with everything that hangs from it.
 func _rail(b: MeshBuilder, side: float) -> void:
-	_chamfer_box(b, "case", Vector3(Place.RAIL_X * side, -0.3325, 0.0), Vector3(0.06, 0.065, 3.74), 0.008)
+	_chamfer_box(b, "case", Vector3(Place.RAIL_X * side, -0.3325, (tail_z - 1.935) * 0.5), Vector3(0.06, 0.065, 1.805 + tail_z), 0.008)
 	for axle in 2:
-		var way := -1.0 if axle == 0 else 1.0
-		var z := Place.AXLE_Z * way
+		var z := CarSpecs.FRONT_AXLE if axle == 0 else rear_axle
 		# Ears that hold the arm, and its bushing.
-		var eye: Vector3 = Place.ARM_ON_FRAME[axle]
+		var eye := Place.moved(Place.ARM_ON_FRAME[axle], axle, rear_axle)
 		for off in [-0.031, 0.031]:
 			_chamfer_box(b, "case", Vector3((eye.x + off) * side, -0.392, eye.z), Vector3(0.011, 0.08, 0.085), 0.004)
 		_bushing(b, Vector3(eye.x * side, eye.y, eye.z), 0.078)
@@ -51,7 +51,7 @@ func _rail(b: MeshBuilder, side: float) -> void:
 	_chamfer_box(b, "trim", Vector3(0.44 * side, -0.33, -0.96), Vector3(0.05, 0.05, 0.085), 0.01)
 	# And the bar that keeps each axle under the car.
 	var axle := 0 if side < 0.0 else 1
-	var at: Vector3 = Place.TRACK_ON_FRAME[axle]
+	var at := Place.moved(Place.TRACK_ON_FRAME[axle], axle, rear_axle)
 	_chamfer_box(b, "case", Vector3(at.x, -0.385, at.z), Vector3(0.05, 0.07, 0.05), 0.008)
 	_tube(b, "metal", [at + Vector3(0.0, 0.0, -0.036), at + Vector3(0.0, 0.0, 0.036)], 0.014, 6)
 

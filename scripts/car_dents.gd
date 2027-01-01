@@ -25,24 +25,19 @@ const BENDS_WHEEL := 0.03      ## How far a wheel has to be pushed before it sta
 const BREAKS_SPRING := 0.1     ## ...and before its spring and damper are done for as well.
 const FLATTENS := 0.15         ## A wheel knocked this far loses its tire.
 
-## Slices the collision box is cut into: across the nose and tail, along the middle.
+## Slices the collision box is cut into, across the nose and tail. The middle is cut in four.
 const ACROSS := [-0.85, -0.51, -0.17, 0.17, 0.51, 0.85]
-const ALONG := [-0.95, -0.475, 0.0, 0.475, 0.95]
-const HALF_LENGTH := 1.95
+const END := 1.0               ## How long the pieces at the nose and tail are (m).
 const HALF_HEIGHT := 0.35
 
-## The panes of glass, by roughly where their middles are.
-const PANES := {
-	"front": Vector3(0.0, 0.7, -0.39), "rear": Vector3(0.0, 0.7, 1.77),
-	"left_1": Vector3(-0.75, 0.7, 0.05), "left_2": Vector3(-0.75, 0.7, 0.93), "left_3": Vector3(-0.75, 0.7, 1.55),
-	"right_1": Vector3(0.75, 0.7, 0.05), "right_2": Vector3(0.75, 0.7, 0.93), "right_3": Vector3(0.75, 0.7, 1.55),
-}
-const LAMPS := {"HeadlightL": Vector3(-0.625, 0.19, -1.92), "HeadlightR": Vector3(0.625, 0.19, -1.92),
-		"TailL": Vector3(-0.75, 0.19, 1.9), "TailR": Vector3(0.75, 0.19, 1.9)}
 ## Materials of thin things lying on a panel. Once both are bent these are drawn
 ## this much nearer to the camera (m), so the panel doesn't poke through.
 const ON_TOP := {"trim_on": 0.02, "decal": 0.02, "decal_soft": 0.02,
 		"lamp": 0.027, "tail": 0.027, "glass": 0.027, "metal_on": 0.03}
+
+## The car's panes of glass and lamps, by roughly where their middles are.
+static var panes := {}
+static var lamps := {}
 
 var dents: Array[Dictionary] = []
 var nose_crush := 0.0          ## How far the middle of the nose has been pushed in (m).
@@ -75,7 +70,16 @@ func _ready() -> void:
 	for file in ON_TOP:
 		_on_top[load("res://models/materials/%s.tres" % file)] = ON_TOP[file]
 	process_mode = Node.PROCESS_MODE_ALWAYS # the camera moves in the menu too
+	_car.replaced.connect(_measure)
+	_measure()
 	set_process(false)
+
+
+func _measure() -> void:
+	panes = CarSpecs.now().panes
+	var back: float = CarSpecs.now().tail - 0.035
+	lamps = {"HeadlightL": Vector3(-0.625, 0.19, -1.92), "HeadlightR": Vector3(0.625, 0.19, -1.92),
+			"TailL": Vector3(-0.75, 0.19, back), "TailR": Vector3(0.75, 0.19, back)}
 
 
 ## Puts a mesh on part of the car. If the car is already dented, so is the part.
@@ -122,7 +126,7 @@ func push(at: Vector3, dir: Vector3, kmh: float, kind: String) -> float:
 	var room := 0.5
 	var soft := 1.0
 	if absf(dir.z) > absf(dir.x) and absf(dir.z) > absf(dir.y):
-		room = clampf(-0.5 - at.z if dir.z > 0.0 else at.z - 0.75, 0.3, 1.4)
+		room = clampf(-0.5 - at.z if dir.z > 0.0 else at.z - CarSpecs.now().cage, 0.3, 1.4)
 		soft = 1.0 if dir.z > 0.0 else 0.8
 	elif absf(dir.y) > absf(dir.x):
 		room = 0.45
@@ -416,7 +420,7 @@ func _facets(skin: Bendable, corners: PackedInt32Array, material: Material, brok
 				var pane := pane_at(middle)
 				if broken.has(pane):
 					# Only splinters are left, mostly along the edges of the frame.
-					var out := absf(middle.y - PANES[pane].y) / 0.24
+					var out := absf(middle.y - panes[pane].y) / 0.24
 					if chance > 0.55 * smoothstep(0.35, 0.9, out) + 0.03:
 						continue
 				elif cracked.has(pane):
@@ -450,25 +454,24 @@ static func _chance(p: Vector3) -> float:
 
 
 static func pane_at(p: Vector3) -> String:
-	if p.z < 1.9 and absf(p.x) < 0.69 and p.z > 1.6:
-		return "rear"
-	if absf(p.x) < 0.685:
-		return "front"
-	return ("left_" if p.x < 0.0 else "right_") + ("1" if p.z < 0.5 else ("2" if p.z < 1.34 else "3"))
+	if absf(p.x) < 0.69:
+		return "rear" if p.z > 0.3 else "front"
+	var pane := ("left_" if p.x < 0.0 else "right_") + ("1" if p.z < 0.5 else ("2" if p.z < 1.34 else "3"))
+	return pane if panes.has(pane) else "rear"
 
 
 # --- What breaks with it -----------------------------------------------------------------
 
 func _break_things(dent: Dictionary) -> void:
 	if dent.has("blast"):
-		for key in PANES.keys() + LAMPS.keys():
+		for key in panes.keys() + lamps.keys():
 			_broken[key] = true
 	else:
-		for pane: String in PANES:
-			if moved(PANES[pane], dent, false, true).distance_to(PANES[pane]) > BREAKS_GLASS:
+		for pane: String in panes:
+			if moved(panes[pane], dent, false, true).distance_to(panes[pane]) > BREAKS_GLASS:
 				_broken[pane] = true
-		for lamp: String in LAMPS:
-			if moved(LAMPS[lamp], dent, false, true).distance_to(LAMPS[lamp]) > BREAKS_LAMP:
+		for lamp: String in lamps:
+			if moved(lamps[lamp], dent, false, true).distance_to(lamps[lamp]) > BREAKS_LAMP:
 				_broken[lamp] = true
 		# A hard blow to the nose twists the frame of the windshield.
 		if dent.nose and dent.depth > 0.2:
@@ -528,11 +531,13 @@ func _dent_shape(dent: Dictionary) -> void:
 ## Swaps the plain box for slices that can each be pushed in.
 func _cut_shape() -> void:
 	var outlines := []
-	for end in [[-HALF_LENGTH, ALONG[0]], [ALONG[-1], HALF_LENGTH]]:
+	var nose := CarSpecs.NOSE
+	var tail: float = CarSpecs.now().tail + 0.015
+	for end in [[nose, nose + END], [tail - END, tail]]:
 		for i in ACROSS.size() - 1:
 			outlines.append([ACROSS[i], ACROSS[i + 1], end[0], end[1]])
-	for i in ALONG.size() - 1:
-		outlines.append([ACROSS[0], ACROSS[-1], ALONG[i], ALONG[i + 1]])
+	for i in 4:
+		outlines.append([ACROSS[0], ACROSS[-1], lerpf(nose + END, tail - END, i * 0.25), lerpf(nose + END, tail - END, (i + 1) * 0.25)])
 	for o in outlines:
 		var shape := CollisionShape3D.new()
 		shape.shape = ConvexPolygonShape3D.new()

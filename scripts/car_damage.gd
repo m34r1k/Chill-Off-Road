@@ -127,6 +127,7 @@ func _ready() -> void:
 	_bay = _car.get_node("EngineBay")
 	for i in _car.wheels.size():
 		_car.wheels[i].popped.connect(_on_popped.bind(i))
+	_car.replaced.connect(repair.bind(false))
 
 	# Steam, smoke and fire come out of the engine bay under the bonnet.
 	var bay := Vector3(0.0, 0.45, -1.3)
@@ -199,7 +200,7 @@ func _notification(what: int) -> void:
 
 func _process(delta: float) -> void:
 	if Input.is_action_just_pressed("reset_car"):
-		repair()
+		_car.recover(repair.bind(false))
 	for emitter in [_steam, _smoke, _fire]:
 		if emitter.emitting:
 			emitter.visible = true
@@ -225,7 +226,8 @@ func _physics_process(delta: float) -> void:
 			_cooldown = 1.0 # being set down again isn't a crash
 			_tire_rest = 1.0
 		return
-	if state == State.BREAKING:
+	# Turning a failing engine off is a way to stop it from getting any worse.
+	if state == State.BREAKING and _car.drivetrain.running:
 		_car.power = move_toward(_car.power, 0.0, delta / ENGINE_DIES_IN)
 		if _car.power <= 0.0:
 			_die()
@@ -860,6 +862,8 @@ func repair(upright := true) -> void:
 	get_tree().call_group("hud", "hush")
 	_car.drivetrain.limp = false
 	_car.drivetrain.broken = false
+	_car.drivetrain.cranking = 0.0
+	_car.drivetrain.running = true
 	hits.clear()
 	_last_straw = 0
 	exploded = false

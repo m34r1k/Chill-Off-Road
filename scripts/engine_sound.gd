@@ -44,13 +44,14 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_car = get_parent()
 	_make_bus()
-	for whine in ["turbo", "supercharger", "gears", "grind"]:
+	for whine in ["turbo", "supercharger", "gears", "grind", "starter"]:
 		_whines[whine] = _player(_loop(whine))
 	for shot in ["blowoff", "clunk", "pop_1", "pop_2", "pop_3"]:
 		_shots[shot] = _player(load(FOLDER + shot + ".wav"))
 	_car.drivetrain.shifted.connect(_on_shifted)
 	_car.drivetrain.blew_off.connect(_shoot.bind("blowoff", 0.5))
 	_car.drivetrain.missed.connect(func() -> void: _shoot("pop_%d" % randi_range(1, 3), randf_range(0.3, 0.6)))
+	_car.drivetrain.stopped.connect(_shoot.bind("clunk", 0.3))
 	_car.drivetrain.slipped.connect(_shoot.bind("clunk", 0.8))
 	_car.drivetrain.popped.connect(func() -> void: _next_pop = 0.04)
 	add_to_group("settings")
@@ -111,6 +112,7 @@ func _process(delta: float) -> void:
 	var grinding := clampf(drive.wear * 1.6 - 0.6, 0.0, 1.0) * whirr * 0.5
 	if drive.broken:
 		grinding = maxf(0.6 * drive.throttle, 0.3 * whirr)
+	_whine("starter", (1.0 if drive.cranking > 0.0 and not paused else 0.0) * _level * lerpf(1.0, 0.7, inside), 0.96 + 0.04 * drive.power)
 	_whine("grind", grinding * _level, 0.7 + 0.5 * high)
 
 	if _next_pop > 0.0 and not paused:

@@ -6,7 +6,8 @@ extends Node3D
 ## (The engine and gearbox are in Drivetrain; this only shows what fits under the floor, and Chassis what it stands on.)
 
 ## Each option as [name, mesh or colour, ...]. The first is the standard one,
-## except for the roof, which comes with its rack.
+## except for the roof, which comes with its rack. Meshes given by their file are
+## different for each car (see CarSpecs.model).
 const TIRES := [
 	["All-terrain", preload("res://models/wheels/tire_all_terrain.res")],
 	["Mud", preload("res://models/wheels/tire_mud.res")],
@@ -66,10 +67,10 @@ const ROOF_COLORS := [
 ## move with those.
 const DECALS := [
 	["None", null, null, null],
-	["Hood stripes", preload("res://models/extras/decal_stripes.res"), preload("res://models/extras/decal_stripes_hood.res"), null],
-	["Retro bands", preload("res://models/extras/decal_retro.res"), null, preload("res://models/extras/decal_retro_door.res")],
-	["Ridgeline", preload("res://models/extras/decal_ridge.res"), null, preload("res://models/extras/decal_ridge_door.res")],
-	["Hood panel", null, preload("res://models/extras/decal_hood_hood.res"), null],
+	["Hood stripes", "extras/decal_stripes.res", "extras/decal_stripes_hood.res", null],
+	["Retro bands", "extras/decal_retro.res", null, "extras/decal_retro_door.res"],
+	["Ridgeline", "extras/decal_ridge.res", null, "extras/decal_ridge_door.res"],
+	["Hood panel", null, "extras/decal_hood_hood.res", null],
 ]
 const DECAL_COLORS := [
 	["Ivory", Color(0.8, 0.76, 0.66)],
@@ -87,23 +88,19 @@ const TINTS := [
 	["Clear", Color(0.1, 0.13, 0.14, 0.2)],
 	["Limo", Color(0.03, 0.035, 0.04, 0.88)],
 ]
-const ROOFS := [
-	["Bare", null],
-	["Rack", preload("res://models/extras/roof_rack.res")],
-	["Light bar", preload("res://models/extras/roof_lights.res")],
-	["Travel gear", preload("res://models/extras/roof_gear.res")],
-	["Roof tent", preload("res://models/extras/roof_tent.res")],
-]
+## On the roof or the bed. What they're called is in CarSpecs, as each car has its own.
+const ROOFS := [null, "extras/roof_rack.res", "extras/roof_lights.res", "extras/roof_gear.res", "extras/roof_tent.res"]
 const FRONTS := [
 	["Standard", null],
 	["Bull bar", preload("res://models/extras/front_bull.res")],
 	["Winch", preload("res://models/extras/front_winch.res")],
 ]
+const WINCH := 2 ## Which of these it is (see winch.gd).
 ## Same order as Drivetrain.EXHAUSTS.
 const EXHAUSTS := [
-	preload("res://models/extras/exhaust_standard.res"),
-	preload("res://models/extras/exhaust_sport.res"),
-	preload("res://models/extras/exhaust_straight.res"),
+	"extras/exhaust_standard.res",
+	"extras/exhaust_sport.res",
+	"extras/exhaust_straight.res",
 ]
 const LAMP_COLORS := [["Warm", Color(1.0, 0.92, 0.75)], ["White", Color(0.9, 0.95, 1.0)], ["Amber", Color(1.0, 0.68, 0.2)]]
 
@@ -124,6 +121,11 @@ static var lamp_material: StandardMaterial3D = preload("res://models/materials/l
 static var tire_letters_material: ShaderMaterial = preload("res://models/materials/tire_letters.tres")
 static var tire_line_material: ShaderMaterial = preload("res://models/materials/tire_line.tres")
 
+## What's always on the car: node and model.
+const BODY := {
+	"Body": "body.res", "Cabin": "glass.res", "HeadlightL": "headlight_l.res", "HeadlightR": "headlight_r.res", "TailLights": "taillights.res",
+	"Snorkel": "extras/snorkel.res", "Ladder": "extras/ladder.res", "MudFlaps": "extras/mud_flaps.res",
+}
 const SCORCHED := Color(0.14, 0.12, 0.11)
 
 var _car: Car
@@ -146,10 +148,6 @@ func _ready() -> void:
 	for plate: Mesh in [preload("res://models/extras/skid_engine.res"), preload("res://models/extras/skid_gearbox.res")]:
 		_plates.append(_part(null))
 		_dents.wear(_plates[-1], plate)
-	# Everything a crash can bend goes through CarDents.
-	for part in ["Body", "Cabin", "HeadlightL", "HeadlightR", "TailLights", "Snorkel", "Ladder", "MudFlaps"]:
-		var node := _car.get_node(part) as MeshInstance3D
-		_dents.wear(node, node.mesh)
 	add_to_group("settings")
 	apply_settings()
 
@@ -198,23 +196,34 @@ func restore() -> void:
 	(_car.get_node("Interior") as CarInterior).restore()
 
 
+## Everything a crash can bend goes through CarDents.
 func _dress() -> void:
-	_show("Decal", _chosen(DECALS, "decal")[1])
-	(_car.get_node("EngineBay") as EngineBay).set_decal(_chosen(DECALS, "decal")[2])
-	(_car.get_node("Interior") as CarInterior).set_decal(_chosen(DECALS, "decal")[3])
-	_show("Roof", _chosen(ROOFS, "roof")[1])
+	for part: String in BODY:
+		if part != "Ladder" or CarSpecs.now().has_ladder:
+			_show(part, _model(BODY[part]))
+	var decal: Array = _chosen(DECALS, "decal")
+	_show("Decal", _model(decal[1]))
+	(_car.get_node("EngineBay") as EngineBay).set_decal(_model(decal[2]))
+	(_car.get_node("Interior") as CarInterior).set_decal(_model(decal[3]))
+	_show("Roof", _model(_chosen(ROOFS, "roof")))
 	_show("Front", _chosen(FRONTS, "front")[1])
-	_dents.wear(_exhaust, _chosen(EXHAUSTS, "exhaust"))
+	_dents.wear(_exhaust, _model(_chosen(EXHAUSTS, "exhaust")))
 	for i in _plates.size():
 		_plates[i].visible = Settings.read("skid_plates") > i
 	for part in [["SpareWheel", "spare_wheel"], ["Snorkel", "snorkel"], ["Ladder", "ladder"], ["MudFlaps", "mud_flaps"]]:
 		(_car.get_node(part[0]) as Node3D).visible = Settings.read(part[1])
+	if not CarSpecs.now().has_ladder:
+		(_car.get_node("Ladder") as Node3D).visible = false
 	var tire: Mesh = _chosen(TIRES, "tire")[1]
 	var rim: Mesh = _chosen(RIMS, "rim")[1]
 	(_car.get_node("SpareWheel/Tire") as MeshInstance3D).mesh = tire
 	(_car.get_node("SpareWheel/Rim") as MeshInstance3D).mesh = rim
 	for wheel in _wheels:
 		wheel.set_meshes(tire, rim)
+
+
+static func _model(file: Variant) -> Mesh:
+	return null if file == null else CarSpecs.model(file)
 
 
 func _show(node: String, mesh: Mesh) -> void:

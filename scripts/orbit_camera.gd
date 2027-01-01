@@ -40,7 +40,6 @@ extends Node3D
 
 @export_group("Showing the car")
 @export var show_fov := 38.0
-@export var show_width := 6.2          ## Metres across that should fit beside the menu.
 @export var show_pitch_deg := -10.0
 @export var show_turn := 0.16          ## Radians per second.
 
@@ -127,7 +126,7 @@ func show_car(on: bool, aside := 0.0, dark := 0.0, part := "") -> void:
 		_show_idle = INF
 		_looks_at = null
 		if part:
-			_spot = ENGINE if part == "engine" else CarInterior.SPOTS["cabin_glow"]
+			_spot = ENGINE if part == "engine" else CarInterior.spot("cabin_glow")
 			if _close == 0.0:
 				_spot_at = _spot[0]
 				_spot_width = _spot[1]
@@ -150,7 +149,7 @@ func show_car(on: bool, aside := 0.0, dark := 0.0, part := "") -> void:
 func _on_interior_changed(key: String) -> void:
 	if not _showing or _part != "cabin":
 		return
-	_spot = CarInterior.SPOTS[key]
+	_spot = CarInterior.spot(key)
 	_looks_at = _spot[4] if _spot.size() > 4 else _spot[0]
 	_show_idle = INF
 	_show_zoom = 1.0
@@ -295,7 +294,7 @@ func _place() -> void:
 		var view := get_viewport().get_visible_rect().size
 		var half_width := tan(deg_to_rad(show_fov * 0.5)) * view.x / maxf(view.y, 1.0)
 		var close := smoothstep(0.0, 1.0, _close)
-		var away := clampf(show_width * 0.5 / (half_width * maxf(1.0 - _show_aside, 0.2)), 5.0, 16.0)
+		var away := clampf(CarSpecs.now().show_width * 0.5 / (half_width * maxf(1.0 - _show_aside, 0.2)), 5.0, 16.0)
 		away = lerpf(away, clampf(_spot_width * 0.5 / (half_width * maxf(1.0 - _show_aside, 0.2)), 0.7, 7.0), close) * _show_zoom
 		var car := _target.get_global_transform_interpolated()
 		at = at.lerp((car.origin + Vector3.UP * 0.25).lerp(car * _spot_at, close), t)
@@ -334,7 +333,8 @@ func _follow(delta: float) -> void:
 	else:
 		_idle_time += delta
 
-	_zoom(Input.get_axis("cam_zoom_in", "cam_zoom_out") * 7.5 * delta)
+	if not (_target.get_node("Winch") as Winch).is_hooked():
+		_zoom(Input.get_axis("cam_zoom_in", "cam_zoom_out") * 7.5 * delta)
 	distance = clampf(distance, min_distance, max_distance)
 	_pitch = clampf(_pitch, deg_to_rad(min_pitch_deg), deg_to_rad(max_pitch_deg))
 

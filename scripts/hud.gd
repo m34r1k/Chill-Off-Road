@@ -51,6 +51,8 @@ var _car: Car
 var _world: World
 var _atmosphere: Atmosphere
 var _map: MapView
+var _winch: Winch
+var _marks: Control          # What the winch can hook on to, while the player is choosing.
 var _root: Control
 var _pieces := {}            # name -> Control
 var _minimap: Minimap
@@ -97,6 +99,12 @@ func _ready() -> void:
 	add_to_group("hud")
 	_car.diff_switched.connect(_on_diff_switched)
 	_car.low_switched.connect(_on_low_switched)
+	_car.engine_switched.connect(_on_engine_switched)
+	_car.drivetrain.started.connect(_on_engine_started)
+	_winch = _car.get_node("Winch")
+	_marks = _blank(self)
+	_marks.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_marks.draw.connect(_draw_marks)
 	_arrange = _blank(self)
 	_arrange.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_arrange.visible = false
@@ -174,6 +182,16 @@ func _on_low_switched(worked: bool) -> void:
 		tell(["Low range off"], INK)
 
 
+func _on_engine_switched() -> void:
+	if not _car.drivetrain.running and _car.drivetrain.cranking <= 0.0:
+		tell(["Engine off"], INK)
+
+
+func _on_engine_started(worked: bool) -> void:
+	if not worked:
+		tell(["The engine won't start. R / Y repairs the car."], Settings.accent())
+
+
 func _on_diff_switched(axle: int, worked: bool) -> void:
 	var which := "front" if axle == 0 else "rear"
 	if not worked:
@@ -210,6 +228,7 @@ func _process(delta: float) -> void:
 	_minimap.visible = Settings.read("minimap_on")
 	if _minimap.visible:
 		_minimap.refresh()
+	_marks.queue_redraw()
 	_dial.queue_redraw()
 	_pieces["info"].queue_redraw()
 
@@ -494,6 +513,8 @@ func _draw_signs(c: Control, middle: Vector2, along: float, k: float) -> void:
 		# Only what's fitted can be switched.
 		if drive.diffs[axle] == Drivetrain.LOCKER:
 			signs.append([1 + axle, -1, "front" if axle == 0 else "rear", accent if drive.diff_locked[axle] else Color.TRANSPARENT])
+	if Winch.is_fitted():
+		signs.append([3, -1, "winch", accent if _winch.is_hooked() else Color.TRANSPARENT])
 	var damage := get_tree().get_first_node_in_group("car_damage") as CarDamage
 	if damage and not Settings.chill():
 		var bent := 0.0
@@ -512,6 +533,32 @@ func _draw_signs(c: Control, middle: Vector2, along: float, k: float) -> void:
 		_draw_sign(c, sign[2], at, k, BACKGROUND if on else Color(INK, 0.3), sign[3] if on else BACKGROUND)
 
 
+## A ring on everything the winch's hook can reach, and the one it would take.
+func _draw_marks() -> void:
+	var camera := get_viewport().get_camera_3d()
+	if not _winch.aiming or camera == null:
+		return
+	var font := ThemeDB.fallback_font
+	var accent := Settings.accent()
+	for anchor in _winch.anchors:
+		if not is_instance_valid(anchor.chunk):
+			continue
+		var place := _winch.place_of(anchor)
+		if camera.is_position_behind(place):
+			continue
+		var at := camera.unproject_position(place)
+		var on: bool = anchor == _winch.picked
+		_marks.draw_circle(at, 9.0 if on else 6.0, Color(BACKGROUND, 0.55), true, -1.0, true)
+		_marks.draw_arc(at, 9.0 if on else 6.0, 0.0, TAU, 24, accent if on else Color(INK, 0.7), 2.4 if on else 1.5, true)
+		if on:
+			_marks.draw_circle(at, 4.0, accent, true, -1.0, true)
+			var text := "%s   %s" % [String(anchor.name).capitalize(), Settings.distance_text(place.distance_to(_car.to_global(Winch.MOUTH)))]
+			var wide := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+			var corner := at + Vector2(-wide * 0.5, -20.0)
+			_marks.draw_string_outline(font, corner, text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, 6, Color(BACKGROUND, 0.8))
+			_marks.draw_string(font, corner, text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, accent)
+
+
 func _warning(wrong: bool, badly: bool) -> Color:
 	return Color.TRANSPARENT if not wrong else (HOT if badly else Color(0.97, 0.72, 0.3))
 
@@ -528,6 +575,11 @@ func _draw_sign(c: Control, sign: String, at: Vector2, k: float, ink: Color, beh
 				c.draw_rect(Rect2(side * 8.5 - 1.75, -5.5, 3.5, 11.0), ink)
 				c.draw_line(Vector2(side * 4.6, 0.0), Vector2(side * 8.0, 0.0), ink, 1.8, true)
 			_sign_text(c, "F" if sign == "front" else "R", at, 14, ink, k)
+		"winch":
+			# A hook.
+			c.draw_line(Vector2(0.5, -8.5), Vector2(0.5, -3.5), ink, 2.2, true)
+			c.draw_arc(Vector2(0.0, 1.6), 5.0, -PI * 0.45, PI * 0.95, 16, ink, 2.6, true)
+			c.draw_line(Vector2(-3.4, -5.6), Vector2(4.4, -5.6), ink, 1.8, true)
 		"heat":
 			# A thermometer in water.
 			c.draw_line(Vector2(0.0, -7.5), Vector2(0.0, 2.0), ink, 3.0, true)
@@ -579,6 +631,8 @@ func apply_settings() -> void:
 
 func _gear_text() -> String:
 	var drive := _car.drivetrain
+	if not drive.running:
+		return "OFF"
 	if drive.gear < 0:
 		return "R"
 	return ("D%d" if drive.automatic else "%d") % drive.gear

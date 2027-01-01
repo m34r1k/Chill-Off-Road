@@ -24,12 +24,13 @@ var _pitman: MeshInstance3D
 var _turned := 0.0
 var _fixed := {}                  # Points on the frame, where the dents have left them.
 var _dented := -1
+var _frame: MeshInstance3D
 
 
 func _ready() -> void:
 	_car = get_parent()
 	_dents = _car.get_node("Dents")
-	_dents.wear(_part("frame"), load(FOLDER + "frame.res"))
+	_frame = _part("")
 	for axle in 2:
 		_axles.append(_part("axle_front" if axle == 0 else "axle_rear"))
 		_covers.append(_part(""))
@@ -50,6 +51,8 @@ func _ready() -> void:
 
 
 func apply_settings() -> void:
+	_dents.wear(_frame, CarSpecs.model("chassis/frame.res"))
+	_dented = -1
 	for axle in 2:
 		var fitted: int = clampi(Settings.read("diff_front" if axle == 0 else "diff_rear"), 0, 2)
 		_covers[axle].mesh = load(FOLDER + "cover_%s_%s.res" % ["front" if axle == 0 else "rear", ["open", "slip", "locker"][fitted]])
@@ -111,12 +114,13 @@ func _steer(left: Transform3D, right: Transform3D) -> void:
 func _find_fixed() -> void:
 	_fixed = {"track": [], "spring": [], "arm": [], "shaft": [],
 			"box": _dents.where(Place.STEERING_BOX), "pitman": _dents.where(Place.PITMAN_END)}
+	var rear: float = CarSpecs.now().rear_axle
 	for axle in 2:
-		_fixed.track.append(_dents.where(Place.TRACK_ON_FRAME[axle]))
+		_fixed.track.append(_dents.where(Place.moved(Place.TRACK_ON_FRAME[axle], axle, rear)))
 		_fixed.shaft.append(_dents.where(Place.SHAFT_FROM[axle]))
 		for side in [-1.0, 1.0]:
-			_fixed.spring.append(_dents.where(Vector3(Place.SPRING_ON_AXLE.x * side, Place.SPRING_TOP, Place.AXLE_Z * (-1.0 if axle == 0 else 1.0))))
-			_fixed.arm.append(_dents.where((Place.ARM_ON_FRAME[axle] as Vector3) * Vector3(side, 1.0, 1.0)))
+			_fixed.spring.append(_dents.where(Vector3(Place.SPRING_ON_AXLE.x * side, Place.SPRING_TOP, CarSpecs.FRONT_AXLE if axle == 0 else rear)))
+			_fixed.arm.append(_dents.where(Place.moved(Place.ARM_ON_FRAME[axle], axle, rear) * Vector3(side, 1.0, 1.0)))
 
 
 ## Lays a part that's a meter long between two points.

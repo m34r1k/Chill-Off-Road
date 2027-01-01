@@ -195,6 +195,32 @@ def one_shots():
     return shots
 
 
+def machines():
+    """The starter motor and the winch (loops), and the winch's hook catching."""
+    rng = np.random.default_rng(11)
+    sounds = {}
+    n = RATE
+    t = np.arange(n) / RATE
+    # The starter labors every time a cylinder squeezes its air: seven times a second.
+    squeeze = np.sin(2 * np.pi * 7 * t)
+    strain = 0.62 + 0.38 * squeeze
+    whirr = sum(a * np.sin(2 * np.pi * f * t + 2.2 * np.cos(2 * np.pi * 7 * t)) for f, a in [[196, .7], [392, 1.0], [784, .55], [1176, .3], [1568, .16]])
+    whirr = whirr / np.std(whirr) * strain + 0.5 * noise(rng, n, 200, 5000, -0.7) * (0.5 + 0.5 * strain)
+    chug = circular(puffs(n, np.arange(7) * n / 7, np.ones(7), 0.006), ring([[64, 1, .05], [118, .8, .03], [240, .4, .015]]))
+    sounds["starter"] = whirr / np.std(whirr) * 0.085 + chug / np.std(chug) * 0.05
+    # An electric motor through a lot of small gears.
+    hum = sum(a * np.sin(2 * np.pi * f * t + 0.35 * np.sin(2 * np.pi * 12 * t)) for f, a in [[118, .5], [236, .8], [472, 1.0], [710, .5], [944, .45], [1888, .16]])
+    teeth = circular(puffs(n, np.arange(59) * n / 59, 0.7 + 0.5 * rng.random(59), 0.0006), ring([[820, 1, .006], [1650, .7, .004], [2900, .4, .002]], 1, 0.05))
+    hum = hum / np.std(hum) + 0.55 * teeth / np.std(teeth) + 0.25 * noise(rng, n, 500, 6000, -0.6)
+    sounds["winch"] = hum / np.std(hum) * 0.1
+    # Steel on steel, and the strap taking hold.
+    t = np.arange(int(RATE * 0.4)) / RATE
+    clank = sum(a * np.exp(-t / d) * np.sin(2 * np.pi * f * t) for f, a, d in [[1480, .5, .05], [2310, .45, .04], [3720, .3, .025], [5200, .16, .014], [150, .8, .03]])
+    clank += 0.5 * noise(rng, len(t), 200, 3000, -0.8) * np.exp(-t / 0.02)
+    sounds["hook"] = clank * 0.32
+    return sounds
+
+
 def save(name, sound, folder=OUT):
     peak = np.abs(sound).max()
     if peak > 0.97:
@@ -217,7 +243,7 @@ def main():
     save("turbo", whistle([[2400, 1.0], [4800, 0.25], [2530, 0.3]], 1.0, 0.5))
     save("supercharger", whistle([[620, 1.0], [1240, 0.7], [1860, 0.45], [2480, 0.25]], 1.0, 0.15))
     save("gears", whistle([[480, 1.0], [960, 0.35], [1440, 0.15]], 1.0, 0.1))
-    for name, sound in one_shots().items():
+    for name, sound in list(one_shots().items()) + list(machines().items()):
         save(name, sound)
 
 

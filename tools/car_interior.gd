@@ -1,5 +1,5 @@
 extends "res://tools/car_shape.gd"
-## The inside of the SUV: lining, dashboard, console, seats, and everything that
+## The inside of a car: lining, dashboard, console, seats, and everything that
 ## can be swapped in the Tuning tab. Anything that moves is built round the point
 ## it turns on; where that goes is in scripts/cabin_layout.gd.
 
@@ -8,7 +8,8 @@ const WALL := 0.80             ## Half-width between the door linings.
 const THICK := 0.035           ## Of the lining above the belt line.
 const CEILING := 0.962
 const FRONT := -0.725
-const REAR := 1.835
+var _rear: float: ## Where the cabin ends.
+	get: return rear_glass_z - 0.025 if rear_glass_z > 1.3 else rear_glass_z - 0.03
 
 
 # --- Lining ------------------------------------------------------------------------
@@ -17,27 +18,27 @@ const REAR := 1.835
 func build_lining() -> Dictionary:
 	var b := MeshBuilder.new()
 	# Floor with a tunnel down the middle, and the toe boards.
-	b.quad("carpet", Vector3(-WALL, FLOOR, FRONT), Vector3(WALL, FLOOR, FRONT), Vector3(WALL, FLOOR, REAR), Vector3(-WALL, FLOOR, REAR), Vector3.UP)
+	b.quad("carpet", Vector3(-WALL, FLOOR, FRONT), Vector3(WALL, FLOOR, FRONT), Vector3(WALL, FLOOR, _rear), Vector3(-WALL, FLOOR, _rear), Vector3.UP)
 	var tunnel := []
-	for z in [FRONT, 0.8]:
+	for z in [FRONT, minf(0.8, _rear)]:
 		tunnel.append([Vector3(-0.15, FLOOR, z), Vector3(-0.1, -0.13, z), Vector3(0.1, -0.13, z), Vector3(0.15, FLOOR, z)])
 	_loft(b, "carpet", tunnel)
 	b.quad("carpet", Vector3(-WALL, 0.0, FRONT), Vector3(WALL, 0.0, FRONT), Vector3(WALL, FLOOR, -0.5), Vector3(-WALL, FLOOR, -0.5), Vector3(0.0, 0.5, 1.0))
 	b.quad("plastic", Vector3(-WALL, 0.0, FRONT), Vector3(WALL, 0.0, FRONT), Vector3(WALL, CABIN_BASE, FRONT + 0.06), Vector3(-WALL, CABIN_BASE, FRONT + 0.06), Vector3.BACK)
 	# Rear wheel arches, and the tailgate.
-	for side in [1.0, -1.0]:
+	for side in [1.0, -1.0] if _rear > 1.0 else []:
 		var arch := []
-		for z in [0.8, 0.9, REAR]:
+		for z in [0.8, 0.9, _rear]:
 			var h := 0.085 if z > 0.85 else -0.1
 			arch.append([Vector3(0.84 * side, FLOOR, z), Vector3(0.84 * side, h, z), Vector3(0.58 * side, h, z), Vector3(0.535 * side, h - 0.04, z), Vector3(0.535 * side, FLOOR, z)])
 		_loft(b, "carpet", arch)
-	b.quad("plastic", Vector3(-WALL, FLOOR, REAR), Vector3(WALL, FLOOR, REAR), Vector3(WALL, CABIN_BASE, REAR), Vector3(-WALL, CABIN_BASE, REAR), Vector3.FORWARD)
-	_chamfer_box(b, "plastic", Vector3(0.0, 0.1, REAR - 0.012), Vector3(1.1, 0.38, 0.03), 0.012)
+	b.quad("plastic", Vector3(-WALL, FLOOR, _rear), Vector3(WALL, FLOOR, _rear), Vector3(WALL, CABIN_BASE, _rear), Vector3(-WALL, CABIN_BASE, _rear), Vector3.FORWARD)
+	_chamfer_box(b, "plastic", Vector3(0.0, 0.1, _rear - 0.012), Vector3(1.1, 0.38, 0.03), 0.012)
 	for side in [1.0, -1.0]:
 		# Walls up to the windows, and a ledge where the cabin narrows.
-		b.quad("plastic", Vector3(WALL * side, FLOOR, FRONT), Vector3(WALL * side, FLOOR, REAR), Vector3(WALL * side, CABIN_BASE - 0.005, REAR), Vector3(WALL * side, CABIN_BASE - 0.005, FRONT), Vector3(-side, 0.0, 0.0))
+		b.quad("plastic", Vector3(WALL * side, FLOOR, FRONT), Vector3(WALL * side, FLOOR, _rear), Vector3(WALL * side, CABIN_BASE - 0.005, _rear), Vector3(WALL * side, CABIN_BASE - 0.005, FRONT), Vector3(-side, 0.0, 0.0))
 		var inner := absf(_side_point(0.0, CABIN_BASE, side, -THICK).x)
-		b.quad("plastic", Vector3(WALL * side, CABIN_BASE - 0.005, FRONT), Vector3(WALL * side, CABIN_BASE - 0.005, REAR), Vector3(inner * side, CABIN_BASE, REAR), Vector3(inner * side, CABIN_BASE, FRONT), Vector3(-side * 0.3, 1.0, 0.0))
+		b.quad("plastic", Vector3(WALL * side, CABIN_BASE - 0.005, FRONT), Vector3(WALL * side, CABIN_BASE - 0.005, _rear), Vector3(inner * side, CABIN_BASE, _rear), Vector3(inner * side, CABIN_BASE, FRONT), Vector3(-side * 0.3, 1.0, 0.0))
 		_cabin_side(b, "liner", side, -THICK, -1.0, THICK)
 		# Belts on the middle pillars.
 		_belt_strap(b, side)
@@ -47,13 +48,14 @@ func build_lining() -> Dictionary:
 		var hole := _lift(pane[1], pane[2], -THICK)
 		_frame(b, "liner", outer, hole, -pane[2])
 		_reveal(b, "liner", hole, pane[1])
-	b.quad("liner", Vector3(-ROOF_W, CEILING, ROOF_FRONT_Z - 0.03), Vector3(ROOF_W, CEILING, ROOF_FRONT_Z - 0.03), Vector3(ROOF_W, CEILING, ROOF_REAR_Z + 0.03), Vector3(-ROOF_W, CEILING, ROOF_REAR_Z + 0.03), Vector3.DOWN)
+	b.quad("liner", Vector3(-ROOF_W, CEILING, ROOF_FRONT_Z - 0.03), Vector3(ROOF_W, CEILING, ROOF_FRONT_Z - 0.03), Vector3(ROOF_W, CEILING, roof_rear_z + 0.03), Vector3(-ROOF_W, CEILING, roof_rear_z + 0.03), Vector3.DOWN)
 	_overhead(b)
 	var door := b.take(_door_planes())
 	_door_card(b, 1.0)
 	_door_card(door, -1.0)
-	for side in [1.0, -1.0]:
-		_rear_card(b, side)
+	if _rear > 1.0:
+		for side in [1.0, -1.0]:
+			_rear_card(b, side)
 	_door_edges(b, door)
 	return {"lining": b.commit(materials, 0.3), "door": door.commit(materials, 0.3)}
 
@@ -134,9 +136,12 @@ func _overhead(b: MeshBuilder) -> void:
 	_chamfer_box(b, "plastic", Vector3(0.0, CEILING - 0.008, 0.16), Vector3(0.17, 0.022, 0.1), 0.008)
 	for x in [-0.04, 0.04]:
 		_box(b, "cabin_lamp", Vector3(x, CEILING - 0.02, 0.16), Vector3(0.055, 0.004, 0.06))
-	_chamfer_box(b, "plastic", Vector3(0.0, CEILING - 0.008, 1.05), Vector3(0.12, 0.02, 0.07), 0.008)
-	_box(b, "cabin_lamp", Vector3(0.0, CEILING - 0.019, 1.05), Vector3(0.08, 0.004, 0.045))
-	for spot in [[1.0, 0.1], [1.0, 0.95], [-1.0, 0.95]]:
+	var handles := [[1.0, 0.1]]
+	if _rear > 1.0:
+		handles.append_array([[1.0, 0.95], [-1.0, 0.95]])
+		_chamfer_box(b, "plastic", Vector3(0.0, CEILING - 0.008, 1.05), Vector3(0.12, 0.02, 0.07), 0.008)
+		_box(b, "cabin_lamp", Vector3(0.0, CEILING - 0.019, 1.05), Vector3(0.08, 0.004, 0.045))
+	for spot in handles:
 		var at := func(z: float, drop: float) -> Vector3: return Vector3((0.655 - drop * 0.2) * spot[0], CEILING - 0.012 - drop, spot[1] + z)
 		_tube(b, "plastic", [at.call(-0.11, 0.0), at.call(-0.085, 0.035), at.call(0.085, 0.035), at.call(0.11, 0.0)], 0.0085)
 
@@ -276,7 +281,8 @@ func build_seats(kind: String) -> ArrayMesh:
 		_front_seat(seat, kind)
 		seat.shift(Vector3(Layout.SEAT_X * side, 0.0, 0.0))
 		b.add(seat)
-	_bench(b, kind)
+	if _rear > 1.0:
+		_bench(b, kind)
 	return b.commit(materials, 0.26)
 
 
@@ -530,6 +536,26 @@ func build_lock_switch(light: bool) -> ArrayMesh:
 	return b.commit(materials)
 
 
+## The winch's controls, on the slope ahead of the shifter: a slotted plate with a lamp
+## hole, the lever that goes in it, and the lamp.
+func build_winch_part(part: String) -> ArrayMesh:
+	var b := MeshBuilder.new()
+	match part:
+		"plate":
+			_chamfer_box(b, "trim", Vector3(0.0, -0.004, 0.0), Vector3(0.062, 0.016, 0.086), 0.004)
+			_chamfer_box(b, "gauge", Vector3(0.0, 0.0044, 0.006), Vector3(0.024, 0.003, 0.06), 0.001)
+			for side in [-1.0, 1.0]:
+				_disc(b, "metal", Vector3(0.0235 * side, 0.0045, 0.034), Vector3.UP, 0.0035, 0.002, 6)
+				# Arrows along the slot: pull back to reel in.
+				b.fan("glow", [Vector3(0.021 * side - 0.004, 0.0046, 0.0), Vector3(0.021 * side + 0.004, 0.0046, 0.0), Vector3(0.021 * side, 0.0046, 0.009 * side)], Vector3.UP)
+		"lever":
+			_pipe(b, "metal", [Vector3.ZERO, Vector3(0.0, 0.062, 0.0)], [0.005, 0.0042], 8)
+			_tube(b, "red", [Vector3(-0.021, 0.066, 0.0), Vector3(-0.018, 0.066, 0.0), Vector3(0.018, 0.066, 0.0), Vector3(0.021, 0.066, 0.0)], 0.0088, 8)
+		"light":
+			_chamfer_box(b, "needle", Vector3(0.0, 0.005, -0.0335), Vector3(0.016, 0.005, 0.007), 0.0015)
+	return b.commit(materials)
+
+
 ## Lies along -z from its pivot.
 func build_handbrake() -> ArrayMesh:
 	var b := MeshBuilder.new()
@@ -623,8 +649,9 @@ func build_tilt_car(from_side: bool) -> ArrayMesh:
 	var b := MeshBuilder.new()
 	var shapes := []
 	if from_side:
-		shapes = [[-0.0175, -0.0035, 0.0175, 0.0025], [-0.0165, 0.0025, 0.0055, 0.009]]
-		for x in [-0.011, 0.011]:
+		var long := rear_glass_z > 1.3
+		shapes = [[-0.0175, -0.0035, 0.0175, 0.0025], [-0.0165, 0.0025, 0.0055, 0.009]] if long else [[-0.0225, -0.0035, 0.0185, 0.0025], [-0.0066, 0.0025, 0.0045, 0.009]]
+		for x in [-0.011, 0.011] if long else [-0.0148, 0.0131]:
 			_disc(b, "glow", Vector3(x, -0.0042, 0.0), Vector3.BACK, 0.0045, 0.0006, 10)
 	else:
 		shapes = [[-0.0105, -0.0035, 0.0105, 0.0035], [-0.0085, 0.0035, 0.0085, 0.0105], [-0.0115, -0.009, -0.0065, -0.0035], [0.0065, -0.009, 0.0115, -0.0035]]
@@ -694,7 +721,7 @@ func build_cup() -> ArrayMesh:
 	return b.commit(materials)
 
 
-## A cooler, a rolled blanket and a crate behind the bench.
+## A cooler, a rolled blanket and a crate, behind the bench or in the bed.
 func build_cargo() -> ArrayMesh:
 	var b := MeshBuilder.new()
 	_chamfer_box(b, "engine_blue", Vector3(-0.3, -0.12, 1.63), Vector3(0.38, 0.26, 0.3), 0.02)
@@ -721,6 +748,7 @@ func build_cargo() -> ArrayMesh:
 	_pipe(b, "red", [Vector3(-0.47, 0.13, 1.62), Vector3(-0.465, 0.13, 1.62), Vector3(-0.135, 0.13, 1.62), Vector3(-0.13, 0.13, 1.62)], [0.05, 0.062, 0.062, 0.05], 12)
 	for x in [-0.4, -0.2]:
 		_pipe(b, "wrap", [Vector3(x - 0.013, 0.13, 1.62), Vector3(x + 0.013, 0.13, 1.62)], [0.0645, 0.0645], 12)
+	b.shift(specs.cargo)
 	return b.commit(materials, 0.3)
 
 

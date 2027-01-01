@@ -16,6 +16,12 @@ func _ready() -> void:
 	_add("low_range", [_key(KEY_F), _button(JOY_BUTTON_X)])
 	_add("lock_front", [_key(KEY_1), _button(JOY_BUTTON_DPAD_LEFT)])
 	_add("lock_rear", [_key(KEY_2), _button(JOY_BUTTON_DPAD_RIGHT)])
+	_add("engine", [_key(KEY_V)])
+	_add("engine_hold", [_button(JOY_BUTTON_LEFT_STICK)])   # held, as it's easily pressed by accident
+	# The D-pad zooms the camera instead while the winch isn't hooked to anything.
+	_add("winch", [_key(KEY_T), _button(JOY_BUTTON_B)])
+	_add("winch_in", [_key(KEY_G), _button(JOY_BUTTON_DPAD_UP)])
+	_add("winch_out", [_key(KEY_H), _button(JOY_BUTTON_DPAD_DOWN)])
 
 	# Camera (mouse look is handled directly by the camera)
 	_add("cam_left", [_axis(JOY_AXIS_RIGHT_X, -1.0)], 0.2)
@@ -32,6 +38,7 @@ func _ready() -> void:
 	_add("ui_right", [_axis(JOY_AXIS_LEFT_X, 1.0)])
 	_add("ui_up", [_axis(JOY_AXIS_LEFT_Y, -1.0)])
 	_add("ui_down", [_axis(JOY_AXIS_LEFT_Y, 1.0)])
+	_add("ui_accept", [_button(JOY_BUTTON_A)])
 	_add("ui_cancel", [_button(JOY_BUTTON_B)])
 	_add("tab_previous", [_key(KEY_Q), _button(JOY_BUTTON_LEFT_SHOULDER)])
 	_add("tab_next", [_key(KEY_E), _button(JOY_BUTTON_RIGHT_SHOULDER)])

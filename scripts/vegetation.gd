@@ -132,6 +132,15 @@ func hit_tree(chunk: Node3D, index: int, at: Vector3, push: Vector3, strength: f
 		_shake(chunk, index, push, strength)
 
 
+## Something tied to this tree has just pulled tight.
+func tug(chunk: Node3D, index: int, way: Vector3) -> void:
+	_shake(chunk, index, way, 0.0)
+	var original: Transform3D = chunk.get_meta("data").props[index][1]
+	var prop: int = chunk.get_meta("data").props[index][0]
+	if prop != WorldGen.Prop.CACTUS:
+		Effects.burst(self, chunk.position + original.origin + Vector3.UP * 2.6 * original.basis.get_scale().x, "leaves", way, LEAF_COLORS.get(prop, Color(0.38, 0.58, 0.28)), 0.4)
+
+
 func _shake(chunk: Node3D, index: int, push: Vector3, strength: float) -> void:
 	var instance = chunk.get_meta("instances")[index]
 	if instance == null:
