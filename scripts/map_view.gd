@@ -203,6 +203,9 @@ func _clear_spot_near(spot: Vector2) -> Vector2:
 			var weights := gen.biome_weights(p.x, p.y)
 			var h := gen.height_with(p.x, p.y, weights)
 			var flatness := gen.flatness_at(p.x, p.y, h, weights)
+			var lake := gen.lakes.near(gen, p.x, p.y)
+			if lake and not lake.frozen and lake.edge(p.x, p.y) < 4.0:
+				continue
 			if flatness < 0.9 and flatness <= best_flatness:
 				continue
 			if _blocked(p, gen, chunk_size, props_by_chunk):
@@ -222,7 +225,7 @@ func _blocked(p: Vector2, gen: WorldGen, chunk_size: float, cache: Dictionary) -
 				cache[coord] = gen.scatter(coord, chunk_size)
 			var base := Vector2(coord) * chunk_size
 			for item in cache[coord]:
-				if item[0] == WorldGen.Prop.FLOWERS or item[0] == WorldGen.Prop.BUSH or item[0] == WorldGen.Prop.DRY_SHRUB:
+				if item[0] == WorldGen.Prop.FLOWERS or item[0] == WorldGen.Prop.BUSH or item[0] == WorldGen.Prop.DRY_SHRUB or item[0] == WorldGen.Prop.REEDS:
 					continue
 				var xform: Transform3D = item[1]
 				var reach := 4.0 + xform.basis.get_scale().x * (1.5 if item[0] in WorldGen.ROCKS else 0.5)
@@ -453,6 +456,15 @@ func _paint_tile(tile: Vector3i) -> void:
 			var band := floorf(h / contour)
 			if band != floorf(heights[k + 1] / contour) or band != floorf(heights[k + n] / contour):
 				shade *= 0.86
+			var at := Vector2(origin.x + (i + 0.5) * step, origin.y + (j + 0.5) * step)
+			var lake := gen.lakes.near(gen, at.x, at.y)
+			if lake:
+				var out := lake.edge(at.x, at.y)
+				# Paler along the shore, darker in the middle. The edge is soft.
+				var water := WorldGen.ICE if lake.frozen else WorldGen.WATER.lightened(0.16).lerp(WorldGen.WATER, smoothstep(0.0, lake.radius * 0.5, -out))
+				var covers := 1.0 - smoothstep(-step * 0.5, step * 0.5, out)
+				color = color.lerp(water, covers)
+				shade = lerpf(shade, 1.0, covers)
 			bytes[o] = clampi(int(color.r * shade * 255.0), 0, 255)
 			bytes[o + 1] = clampi(int(color.g * shade * 255.0), 0, 255)
 			bytes[o + 2] = clampi(int(color.b * shade * 255.0), 0, 255)

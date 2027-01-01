@@ -50,7 +50,7 @@ var _time_slider: HSlider
 var _debug_grid: GridContainer
 var _quit: Button
 var _car_cards := {}                 # Car -> its button on the Cars tab.
-var _presets: VBoxContainer          # What's under the cars once one has been clicked.
+var _presets: VBoxContainer          # Unfolds under a car once it has been clicked.
 var _preset_grid: GridContainer
 var _save_setup: Button
 var _forget_setup: Button
@@ -311,7 +311,7 @@ func _build_sky(page: VBoxContainer) -> void:
 			func(amount: float) -> void: _atmosphere.cloud_coverage = amount)
 
 
-## The cars by brand. Clicking one gets into it and shows its presets underneath.
+## The cars by brand. Clicking one gets into it and unfolds its presets under it.
 func _build_cars(page: VBoxContainer) -> void:
 	var brands := {}
 	for car in Garage.cars:
@@ -340,7 +340,10 @@ func _build_cars(page: VBoxContainer) -> void:
 		card.pressed.connect(func() -> void:
 			Garage.drive(car.id)
 			_sync()
-			_show_presets(true))
+			_show_presets(true)
+			# Bring the car to the top, so there's room for its presets.
+			await get_tree().process_frame
+			_scroll.scroll_vertical = roundi(card.global_position.y - _scroll.global_position.y) + _scroll.scroll_vertical)
 	_presets = VBoxContainer.new()
 	_presets.add_theme_constant_override("separation", 10)
 	_presets.visible = false
@@ -380,6 +383,10 @@ func _show_presets(open: bool) -> void:
 		_car_cards[id].set_pressed_no_signal(id == Settings.read("car"))
 	if open:
 		_presets.visible = true
+		var card: Button = _car_cards[Settings.read("car")]
+		_presets.reparent(card.get_parent())
+		card.get_parent().move_child(_presets, -1)
+		card.get_parent().move_child(_presets, card.get_index() + 1)
 	for old in _preset_grid.get_children():
 		_preset_grid.remove_child(old)
 		old.queue_free()
@@ -543,6 +550,7 @@ func _build_body(page: VBoxContainer) -> void:
 		_toggle(extras, extra[0], extra[1])
 	var ladder: Control = extras.get_child(1)
 	_refresh.append(func() -> void: ladder.visible = CarSpecs.now().has_ladder)
+	_note(page, 1, func() -> String: return "Wades %s deep before water gets into the engine." % Settings.depth_text(Wading.deepest()))
 	var mend := Button.new()
 	mend.text = "Repair the car"
 	mend.pressed.connect(func() -> void:

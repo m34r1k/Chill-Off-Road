@@ -458,6 +458,7 @@ func _draw_rope() -> void:
 		if i > 0 and i < BITS:
 			var ray := PhysicsRayQueryParameters3D.create(p + Vector3.UP * 3.0, p + Vector3.DOWN * 0.05)
 			ray.exclude = [_car.get_rid()]
+			ray.collision_mask = 1
 			var under := space.intersect_ray(ray)
 			if under and under.normal.y > 0.3:
 				p.y = maxf(p.y, under.position.y + ROPE)

@@ -34,10 +34,12 @@ var specs: Dictionary = CarSpecs.of("marmot"): ## The car that's being built.
 		tail_z = value.tail
 		roof_rear_z = value.roof_rear
 		rear_glass_z = value.rear_glass
+		bed = value.bed
 var rear_axle := 1.35
 var tail_z := 1.935
 var roof_rear_z := 1.68
 var rear_glass_z := 1.86
+var bed := Vector2.ZERO         ## Where a pickup's bed starts and ends.
 var materials := {}   ## Name -> Material, filled in by build_car.gd.
 var shell := {}       ## The parts modeled in Blender: name -> MeshBuilder, from read_shell().
 
@@ -142,16 +144,17 @@ func _rear_window_hole() -> Array:
 
 
 ## Side windows as (z, y) outlines on the cabin side: front door, rear door, quarter.
-## A single cab only has the first.
+## A single cab only has the first, a crew cab the first two.
 func _side_windows() -> Array:
 	var y0 := BELT + 0.05
 	var y1 := ROOF_Y - 0.055
 	var front := [Vector2(_a_pillar_z(y0) + 0.08, y0), Vector2(0.44, y0), Vector2(0.44, y1), Vector2(_a_pillar_z(y1) + 0.08, y1)]
-	if rear_glass_z < 1.3:
-		return [front]
+	var rear := [Vector2(0.56, y0), Vector2(1.30, y0), Vector2(1.30, y1), Vector2(0.56, y1)]
+	if bed != Vector2.ZERO:
+		return [front] if rear_glass_z < 1.3 else [front, rear]
 	return [
 		front,
-		[Vector2(0.56, y0), Vector2(1.30, y0), Vector2(1.30, y1), Vector2(0.56, y1)],
+		rear,
 		[Vector2(1.38, y0), Vector2(_d_pillar_z(y0) - 0.09, y0), Vector2(_d_pillar_z(y1) - 0.09, y1), Vector2(1.38, y1)],
 	]
 

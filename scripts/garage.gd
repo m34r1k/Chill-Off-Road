@@ -86,6 +86,35 @@ static var cars: Array[Dictionary] = [
 				"cabin_wheel": "Sport", "cabin_seats": "Sport", "cabin_trim": "Piano black", "dial_light": "Blue", "cabin_glow": "Ice"}},
 		],
 	},
+	{
+		"id": "dingo_crew", "brand": "Hollis", "name": "Dingo Crew Cab", "kind": "Pickup",
+		"about": "The Dingo with two more doors. Seats five, and the bed still fits a tent.",
+		"presets": [
+			{"name": "Stock", "about": "Just as it left the factory.", "set": {
+				"paint": "Lake", "rim": "Steel", "roof": "Bare", "engine": "Turbo diesel"}},
+			{"name": "Lake House", "about": "A snorkel and wet towels. Takes the short way, through the water.", "set": {
+				"tire_pressure": 22.0, "rim": "Trail six", "rim_color": "White", "paint": "Glacier", "finish": "Gloss", "roof_color": "Ivory",
+				"ride_height": 0.06, "roof": "Travel gear", "front": "Winch", "diff_rear": "Locker", "skid_plates": "Engine", "snorkel": true, "mud_flaps": true,
+				"seat_color": "Saddle leather", "dash_item": "Compass", "cup": true}},
+			{"name": "Night Crew", "about": "Five seats, ten lamps and a full load. Up before the sun.", "set": {
+				"tire_pressure": 30.0, "rim_color": "Black", "paint": "Mustard", "roof_color": "Black", "roof": "Light bar", "front": "Bull bar", "lamp_color": "White",
+				"gearbox": "5-speed manual", "diff_rear": "Limited slip", "skid_plates": "Engine", "mud_flaps": true,
+				"seat_color": "Olive canvas", "cabin_wheel": "Truck", "dash_item": "Nodding dog", "radio": true, "cup": true, "cargo": true}},
+			{"name": "First Snow", "about": "Soft tires and heavy blankets, for white peaks and frozen lakes.", "set": {
+				"tire_pressure": 15.0, "tire": "Mud", "rim": "Beadlock", "rim_color": "Graphite", "paint": "Ivory", "finish": "Matte", "roof_color": "Stone", "decal": "Ridgeline", "decal_color": "Teal",
+				"ride_height": 0.09, "roof": "Bed tent", "front": "Winch", "lamp_color": "Amber", "engine_tune": "Low revs", "low_range": "Crawler",
+				"diff_front": "Locker", "diff_rear": "Locker", "skid_plates": "Engine and gearbox", "snorkel": true, "mud_flaps": true,
+				"cabin_seats": "Captain", "cabin_wheel": "Rally", "dash_item": "Tilt gauge", "charm": "Bell", "cup": true}},
+			{"name": "Homeward", "about": "Old colors, soft seats and everyone asleep in the back.", "set": {
+				"tire": "Road", "tire_marks": "White line", "rim": "Classic eight", "rim_color": "Silver", "paint": "Plum", "finish": "Gloss", "roof_color": "Dune", "decal": "Retro bands",
+				"engine": "V8", "gearbox": "4-speed automatic", "shift_style": "Calm", "spare_wheel": false,
+				"cabin_wheel": "Classic wood", "cabin_seats": "Captain", "seat_color": "Cream leather", "cabin_trim": "Walnut", "shift_knob": "Wood", "charm": "Pine tree", "cup": true}},
+			{"name": "Stormfront", "about": "Dark, quick and quiet, until you press the pedal.", "set": {
+				"tire_marks": "Letters", "rim": "Twin five", "rim_color": "Black", "paint": "Stone", "finish": "Metallic", "roof_color": "Black", "tint": "Limo", "roof": "Sport bar", "lamp_color": "White",
+				"engine": "V8", "exhaust": "Sport", "boost": "Supercharger", "gearbox": "8-speed automatic", "shift_style": "Sporty", "diff_rear": "Limited slip", "spare_wheel": false,
+				"cabin_wheel": "Sport", "cabin_seats": "Sport", "seat_color": "Oxblood", "cabin_trim": "Piano black", "dial_light": "White"}},
+		],
+	},
 ]
 
 ## Where the names in a preset come from.

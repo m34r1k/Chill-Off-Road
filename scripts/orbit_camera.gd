@@ -93,6 +93,7 @@ func _ready() -> void:
 	top_level = true
 	_target = get_node(target_path)
 	_arm.add_excluded_object(_target.get_rid())
+	_arm.collision_mask |= 1 << (World.WATER_LAYER - 1)
 	_follow_length = distance
 	# Lights the car a little while it's being shown, when it's dark out.
 	_show_light = OmniLight3D.new()

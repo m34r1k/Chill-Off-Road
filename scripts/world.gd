@@ -11,11 +11,13 @@ extends Node3D
 signal origin_shifted(offset: Vector3)
 
 ## What the ground under a tyre is made of.
-enum Surface { GRASS, DIRT, MUD, SAND, GRAVEL, SNOW }
+enum Surface { GRASS, DIRT, MUD, SAND, GRAVEL, SNOW, WATER, ICE }
 ## Depth of the shallowest and the deepest snow (m).
 const SNOW_SHALLOW := 0.05
 const SNOW_DEEP := 0.26
-const SURFACE_NAMES := ["Grass", "Dirt", "Mud", "Sand", "Gravel", "Snow"]
+const SURFACE_NAMES := ["Grass", "Dirt", "Mud", "Sand", "Gravel", "Snow", "Water", "Ice"]
+## The camera stays out of the water, but everything else goes through it.
+const WATER_LAYER := 2
 
 @export var target_path: NodePath
 @export var world_seed := 1337
@@ -31,6 +33,7 @@ var roads: RoadNetwork
 ## Trees that have been knocked over, so they stay down when their chunk
 ## reloads: Vector3i(chunk x, chunk z, prop index) -> [prop, lying Transform3D in the chunk, variant].
 var fallen := {}
+var leaning := {}         ## How trees that were hit but still stand lean: the same key -> Transform3D.
 var origin_offset := Vector3.ZERO
 var spawn_yaw := 0.0      ## Which way the car faces at the start: along the road.
 
@@ -43,6 +46,8 @@ var _ready_to_build: Array[Dictionary] = []
 var _max_tasks := 4
 var _ground_material: StandardMaterial3D
 var _road_material: ShaderMaterial
+var _water_material: ShaderMaterial
+var _ice_material: ShaderMaterial
 var _spawn_world := Vector3.ZERO
 var _near_roads: RoadNetwork.Field          # Roads around the car, for surface lookups.
 var _near_roads_at := Vector2(INF, INF)
@@ -56,6 +61,10 @@ func _ready() -> void:
 	_road_material = ShaderMaterial.new()
 	_road_material.shader = preload("res://shaders/road.gdshader")
 	_road_material.set_shader_parameter("mud_color", RoadNetwork.MUD_COLOR)
+	_water_material = ShaderMaterial.new()
+	_water_material.shader = preload("res://shaders/water.gdshader")
+	_ice_material = ShaderMaterial.new()
+	_ice_material.shader = preload("res://shaders/ice.gdshader")
 	_target = get_node(target_path)
 	_max_tasks = clampi(OS.get_processor_count() - 2, 2, 8)
 	# Start somewhere peaceful: on a road through the nearest calm meadow.
@@ -91,19 +100,66 @@ func terrain_height(x: float, z: float) -> float:
 	return RoadNetwork.shaped_height(gen.height_at(x, z), roads.query(x, z, RoadNetwork.SHOULDER))
 
 
+## The lake that a scene-space point is in, or right beside, or null.
+func lake_at_local(p: Vector3) -> Lakes.Lake:
+	var x := p.x + origin_offset.x
+	var z := p.z + origin_offset.z
+	var lake := gen.lakes.near(gen, x, z)
+	return lake if lake and lake.edge(x, z) < 3.0 else null
+
+
+## How deep the water is at a scene-space point (m); 0 where there's none, or ice.
+func water_depth_local(p: Vector3) -> float:
+	var lake := lake_at_local(p)
+	return 0.0 if lake == null or lake.frozen else maxf(lake.level - ground_height_local(p), 0.0)
+
+
+## The nearest dry and fairly level ground to a point in the water. Scene space, at
+## the height of the ground.
+func shore_near_local(p: Vector3) -> Vector3:
+	var lake := lake_at_local(p)
+	if lake == null:
+		return p
+	var here := Vector2(p.x + origin_offset.x, p.z + origin_offset.z)
+	var best := here
+	var best_score := INF
+	for i in 48:
+		for out in [5.0, 9.0]:
+			var spot := lake.beside(TAU * i / 48.0, out)
+			var weights := gen.biome_weights(spot.x, spot.y)
+			var h := gen.height_with(spot.x, spot.y, weights)
+			var score := spot.distance_to(here) + (1.0 - gen.flatness_at(spot.x, spot.y, h, weights)) * 250.0
+			if score < best_score:
+				best_score = score
+				best = spot
+	return Vector3(best.x - origin_offset.x, terrain_height(best.x, best.y), best.y - origin_offset.z)
+
+
+## What the water's shader needs to know about the car.
+func water_material() -> ShaderMaterial:
+	return _water_material
+
+
 ## Distance from a scene-space position to the nearest road centre (INF if far).
 func road_distance_local(p: Vector3) -> float:
 	return roads.query(p.x + origin_offset.x, p.z + origin_offset.z, 60.0).x
 
 
 ## What the ground is made of at a scene-space point, and its colour there,
-## as [Surface, Color], plus the depth in metres if it's mud or snow. `wetness` (0..1,
+## as [Surface, Color], plus the depth in metres if it's mud, snow or water. `wetness` (0..1,
 ## from rain) turns dirt roads to mud. This matches how the road is drawn, so
 ## mud is only ever felt where the ground looks dark and muddy.
 func surface_at_local(p: Vector3, wetness := 0.0) -> Array:
 	var x := p.x + origin_offset.x
 	var z := p.z + origin_offset.z
 	var weights := gen.biome_weights(x, z)
+	var lake := gen.lakes.near(gen, x, z)
+	if lake and lake.edge(x, z) < 3.0:
+		var under := lake.level - ground_height_local(p)
+		if under > 0.03:
+			if lake.frozen:
+				return [Surface.ICE, WorldGen.ICE]
+			return [Surface.WATER, WorldGen.WATER, under]
 	var road := _roads_near(x, z).nearest(x, z, RoadNetwork.HALF_WIDTH + 1.0)
 	if road.x < RoadNetwork.HALF_WIDTH + 0.3:
 		var dirt := roads.dirt_color(weights)
@@ -126,7 +182,7 @@ func surface_at_local(p: Vector3, wetness := 0.0) -> Array:
 	var h := gen.height_with(x, z, weights)
 	var flatness := gen.flatness_at(x, z, h, weights)
 	var color := gen.ground_color_at(x, z, weights, flatness, h)
-	var snow := weights[WorldGen.Biome.ALPINE] * clampf((h - WorldGen.SNOW_LINE) / 6.0, 0.0, 1.0) * smoothstep(0.6, 0.8, flatness)
+	var snow := gen.snow_at(x, z, weights, flatness, h)
 	if snow > 0.45:
 		return [Surface.SNOW, color, lerpf(SNOW_SHALLOW, SNOW_DEEP, roads.softness_at(x, z)) * snow]
 	if weights[WorldGen.Biome.DESERT] > 0.5:
@@ -383,6 +439,7 @@ func _generate(coord: Vector2i) -> void:
 
 	var data := {"coord": coord, "vertices": vertices, "normals": normals, "colors": colors, "props": props}
 	_add_road_surface(data, field, base)
+	_add_water(data, heights, base)
 	_results_mutex.lock()
 	_results[coord] = data
 	_results_mutex.unlock()
@@ -467,6 +524,41 @@ func _add_road_surface(data: Dictionary, field: RoadNetwork.Field, base: Vector2
 		data["road_colors"] = colors
 
 
+## The surface of any lake in this chunk, with the same triangles as the ground under
+## it. It runs on a little way into the shore, which hides its edge.
+func _add_water(data: Dictionary, heights: PackedFloat32Array, base: Vector2) -> void:
+	var cells := int(chunk_size / cell_size)
+	var count := cells + 1
+	var sheets := []
+	for lake in gen.lakes.inside(gen, Rect2(base, Vector2.ONE * chunk_size)):
+		var edges := PackedFloat32Array()
+		edges.resize(count * count)
+		for iz in count:
+			for ix in count:
+				edges[iz * count + ix] = lake.edge(base.x + ix * cell_size, base.y + iz * cell_size)
+		var vertices := PackedVector3Array()
+		var places := PackedVector2Array()
+		var depths := PackedVector2Array()
+		var shades := PackedColorArray()
+		for iz in cells:
+			for ix in cells:
+				var i := iz * count + ix
+				if minf(minf(edges[i], edges[i + 1]), minf(edges[i + count], edges[i + count + 1])) > 0.5:
+					continue
+				for triangle in [[i, i + 1, i + count], [i + 1, i + count + 1, i + count]]:
+					var shade := Color(absi(hash(Vector3i(triangle[0], triangle[1], data.coord.x * 31 + data.coord.y))) % 1000 / 1000.0, 0.0, 0.0)
+					for k: int in triangle:
+						var at := Vector2(k % count, k / count) * cell_size
+						vertices.append(Vector3(at.x, lake.level, at.y))
+						places.append(base + at - lake.center)
+						depths.append(Vector2(-edges[k] if lake.frozen else lake.level - heights[k], 0.0))
+						shades.append(shade)
+		if not vertices.is_empty():
+			sheets.append({"frozen": lake.frozen, "vertices": vertices, "places": places, "depths": depths, "shades": shades})
+	if not sheets.is_empty():
+		data["water"] = sheets
+
+
 ## Unit vector pointing to the road's left at point j, flat on the ground.
 func _road_side(points: PackedVector3Array, j: int) -> Vector3:
 	var before := points[maxi(j - 1, 0)]
@@ -527,7 +619,7 @@ func _build_chunk(data: Dictionary) -> void:
 		multimesh.mesh = PropLibrary.mesh(prop, kind.y)
 		multimesh.instance_count = indices.size()
 		for k in indices.size():
-			multimesh.set_instance_transform(k, data.props[indices[k]][1])
+			multimesh.set_instance_transform(k, leaning.get(Vector3i(coord.x, coord.y, indices[k]), data.props[indices[k]][1]))
 			instances[indices[k]] = [multimesh, k]
 		var instance := MultiMeshInstance3D.new()
 		instance.multimesh = multimesh
@@ -554,6 +646,26 @@ func _build_chunk(data: Dictionary) -> void:
 		road.mesh = road_mesh
 		road.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		chunk.add_child(road)
+
+	for sheet: Dictionary in data.get("water", []):
+		var water_arrays := []
+		water_arrays.resize(Mesh.ARRAY_MAX)
+		water_arrays[Mesh.ARRAY_VERTEX] = sheet.vertices
+		var up := PackedVector3Array()
+		up.resize(sheet.vertices.size())
+		up.fill(Vector3.UP)
+		water_arrays[Mesh.ARRAY_NORMAL] = up
+		water_arrays[Mesh.ARRAY_TEX_UV] = sheet.places
+		water_arrays[Mesh.ARRAY_TEX_UV2] = sheet.depths
+		water_arrays[Mesh.ARRAY_COLOR] = sheet.shades
+		var water_mesh := ArrayMesh.new()
+		water_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, water_arrays)
+		water_mesh.surface_set_material(0, _ice_material if sheet.frozen else _water_material)
+		var water := MeshInstance3D.new()
+		water.name = "Ice" if sheet.frozen else "Water"
+		water.mesh = water_mesh
+		water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		chunk.add_child(water)
 
 	chunk.set_meta("instances", instances)
 	for key in fallen:
@@ -590,6 +702,20 @@ func _add_collision(chunk: Node3D) -> void:
 	faces.set_faces(data.vertices)
 	ground.shape = faces
 	body.add_child(ground)
+	for sheet: Dictionary in data.get("water", []):
+		var surface := CollisionShape3D.new()
+		var sheet_faces := ConcavePolygonShape3D.new()
+		sheet_faces.set_faces(sheet.vertices)
+		surface.shape = sheet_faces
+		if sheet.frozen:
+			body.add_child(surface)
+			continue
+		var stop := StaticBody3D.new()
+		stop.name = "WaterTop"
+		stop.collision_layer = 1 << (WATER_LAYER - 1)
+		stop.collision_mask = 0
+		stop.add_child(surface)
+		body.add_child(stop)
 	var coord: Vector2i = data.coord
 	for i in data.props.size():
 		var item: Array = data.props[i]
@@ -616,6 +742,8 @@ func _find_spawn() -> Vector3:
 			var weights := gen.biome_weights(x, z)
 			if weights[WorldGen.Biome.MEADOW] < 0.85:
 				continue
+			if gen.lakes.near(gen, x, z):
+				continue
 			var h := gen.height_with(x, z, weights)
 			var slope := absf(gen.height_at(x + 4.0, z) - h) + absf(gen.height_at(x, z + 4.0) - h)
 			if slope < 0.6:
@@ -636,7 +764,7 @@ func _snap_spawn_to_road() -> void:
 		for i in range(15, points.size() - 15, 5):
 			var p := points[i]
 			var distance := around.distance_to(Vector2(p.x, p.z))
-			if distance > SEARCH:
+			if distance > SEARCH or gen.lakes.road_floor(gen, p.x, p.z) > -INF:
 				continue
 			var grade := absf(points[i + 3].y - points[i - 3].y) / (6.0 * RoadNetwork.STEP)
 			var meadow := gen.biome_weights(p.x, p.z)[WorldGen.Biome.MEADOW]

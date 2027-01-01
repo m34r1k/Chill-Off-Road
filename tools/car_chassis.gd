@@ -13,8 +13,12 @@ func build_frame() -> ArrayMesh:
 	var b := MeshBuilder.new()
 	for side in [1.0, -1.0]:
 		_rail(b, side)
-	var longer := rear_axle - Place.AXLE_Z
-	for z in [-1.79, 0.42, 1.04, tail_z - 0.155] + ([1.45] if longer > 0.0 else []):
+	var rungs := [-1.79, 0.42, 1.04, tail_z - 0.155]
+	# A longer frame gets more of them, up to just ahead of the axle.
+	for z in [1.45, 1.96]:
+		if z < rear_axle - 0.25:
+			rungs.append(z)
+	for z: float in rungs:
 		_chamfer_box(b, "case", Vector3(0.0, -0.322, z), Vector3(1.0, 0.044, 0.075), 0.01)
 	_engine(b)
 	_gearbox(b)

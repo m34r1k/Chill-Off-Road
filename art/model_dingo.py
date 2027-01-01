@@ -7,7 +7,8 @@ To keep those, leave this alone and only run art/export_car.py.
 
 The Dingo is the Marmot's pickup sister: the same nose and front doors (and with
 them the same engine bay and dashboard), then a short cab, a bed and a longer
-wheelbase. Sizes here are the same as in scripts/car_specs.gd.
+wheelbase. Sizes here are the same as in scripts/car_specs.gd. The crew cab
+(art/model_dingo_crew.py) is this one with a longer cab and a shorter bed.
 """
 import os
 import sys
@@ -36,7 +37,13 @@ front, tail, both_ways = car.front, car.tail, (1, -1)
 
 # The inside of the bed.
 FLOOR, RAIL = -.06, .39
-WALL, FROM, TO = .735, .905, 2.49
+WALL = .735
+from_to = lambda: (car.REAR_GLASS + .065, car.TAIL - .11)
+PRESSED = ((1.17, .44), (1.72, .5), (2.27, .36))         # Panels in its walls: their middle and length.
+CAP = (1.3, 1.75, 2.15)                                  # Where the caps on the walls may bend, between the ends.
+HOOKS = (1.1, 1.75, 2.38)
+SPARE = 1.37
+LOUVRES = .66
 BOX, BOX_TOP = .545, .115                     # The boxes over the wheels.
 
 
@@ -78,6 +85,7 @@ def back(b, lights, ring):
 
 
 def bed(b, lights):
+    FROM, TO = from_to()
     # Floor, pressed into ribs that run along it.
     b.both("trim", [(0, FLOOR, FROM), (WALL, FLOOR, FROM), (WALL, FLOOR, TO + .04), (0, FLOOR, TO + .04)], (0, 1, 0))
     for k in range(7):
@@ -89,7 +97,7 @@ def bed(b, lights):
         z0, z1 = FROM + length * k / parts, FROM + length * (k + 1) / parts
         for y0, y1 in ((FLOOR, BOX_TOP), (BOX_TOP, .3), (.3, RAIL + .01)):
             b.both("paint", [(WALL, y0, z0), (WALL, y0, z1), (WALL, y1, z1), (WALL, y1, z0)], (-1, 0, 0))
-    for z, size in ((1.17, .44), (1.72, .5), (2.27, .36)):
+    for z, size in PRESSED:
         b.box("paint", (WALL - .001, .225, z), (.016, .15, size), .006, both=True)
     axle = car.AXLES[1]
     x = (BOX + WALL) / 2
@@ -108,8 +116,8 @@ def bed(b, lights):
         b.both("paint", [(x0, FLOOR, FROM), (x1, FLOOR, FROM), (x1, RAIL, FROM), (x0, RAIL, FROM)], (0, 0, 1))
     for x0 in (-.44, 0, .44):
         b.box("paint", (x0, .2, FROM), (.34, .24, .016), .006)
-    b.both("trim", [(0, .37, .835), (.8, .37, .835), (.8, .37, FROM), (0, .37, FROM)], (0, 1, 0))
-    b.both("paint", [(0, .36, .8385), (.8, .36, .8385), (.8, car.BASE, .8385), (0, car.BASE, .8385)], (0, 0, 1))
+    b.both("trim", [(0, .37, car.REAR_GLASS - .005), (.8, .37, car.REAR_GLASS - .005), (.8, .37, FROM), (0, .37, FROM)], (0, 1, 0))
+    b.both("paint", [(x, y, car.REAR_GLASS - .0015) for x, y in ((0, .36), (.8, .36), (.8, car.BASE), (0, car.BASE))], (0, 0, 1))
     # The inside of the tailgate: a plate with two ribs across it.
     lean = .045
     inner = lambda x, y, by=0.0: V((x, y, TO + lean * (1 - (y - FLOOR) / (RAIL - FLOOR)) - by))
@@ -121,21 +129,21 @@ def bed(b, lights):
     # Black caps along the top of it all.
     def cap(points, across, both):
         b.loft("trim", [[V(p) + V(across) * d + V((0, h, 0)) for d, h in ((-.5, -.012), (-.5, .006), (-.34, .016), (.34, .016), (.5, .006), (.5, -.012))] for p in points], both=both)
-    cap([(.767, .4, z) for z in (.888, 1.3, 1.75, 2.15, 2.5, 2.535)], (.084, 0, 0), True)
-    cap([(x0, .4, .9) for x0 in (-.726, -.25, .25, .726)], (0, 0, .038), False)
-    cap([(x0, .397, 2.514 + car.bow(x0) * .5) for x0 in (-.598, -.3, 0, .3, .598)], (0, 0, .066), False)
+    cap([(.767, .4, z) for z in (FROM - .017, *CAP, TO + .01, TO + .045)], (.084, 0, 0), True)
+    cap([(x0, .4, FROM - .005) for x0 in (-.726, -.25, .25, .726)], (0, 0, .038), False)
+    cap([(x0, .397, TO + .024 + car.bow(x0) * .5) for x0 in (-.598, -.3, 0, .3, .598)], (0, 0, .066), False)
     # Rings to tie things down to, and the plate the spare wheel bolts to.
-    for z in (1.02, 2.4):
+    for z in (FROM + .115, TO - .09):
         b.box("trim", (WALL - .006, -.0, z), (.014, .05, .05), .003, both=True)
         path = [(WALL - .012, -.008, z - .022), (WALL - .04, -.02, z - .018), (WALL - .046, -.024, z), (WALL - .04, -.02, z + .018), (WALL - .012, -.008, z + .022)]
         b.tube("metal", path, .005, 6, both=True)
-    b.turned("trim", (0, FLOOR, 1.37), (0, 1, 0), [(.12, .0), (.12, .018), (.1, .024)], 14, close=True)
+    b.turned("trim", (0, FLOOR, SPARE), (0, 1, 0), [(.12, .0), (.12, .018), (.1, .024)], 14, close=True)
     # Hooks outside, under the rail.
-    for z in (1.1, 1.75, 2.38):
+    for z in HOOKS:
         b.box("trim", (car.side_x(z, .33) + .002, .335, z), (.014, .018, .07), .004, both=True)
     # Louvres behind the doors, and a brake light over the rear window.
     for k in range(4):
-        b.box("trim", car.on_side(.66, .5 + .026 * k, .002), (.012, .011, .15), .003, both=True)
+        b.box("trim", car.on_side(LOUVRES, .5 + .026 * k, .002), (.012, .011, .15), .003, both=True)
     b.box("trim", car.on_rear(0, .951, .004), (.3, .026, .016), .004)
     lights.box("tail", car.on_rear(0, .951, .012), (.27, .014, .01), .002)
 

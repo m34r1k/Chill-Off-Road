@@ -16,6 +16,9 @@ const AUTUMN_YELLOW := Color(0.78, 0.64, 0.33)
 const BUSH_GREEN := Color(0.3, 0.45, 0.24)
 const DRY_BRUSH := Color(0.58, 0.49, 0.32)
 const CACTUS_GREEN := Color(0.33, 0.47, 0.3)
+const REED_GREEN := Color(0.38, 0.45, 0.24)
+const REED_DRY := Color(0.62, 0.55, 0.35)
+const REED_HEAD := Color(0.33, 0.21, 0.13)
 const STONE := Color(0.52, 0.51, 0.48)
 const RED_STONE := Color(0.66, 0.41, 0.3)
 
@@ -31,12 +34,14 @@ const VARIANTS := {
 	WorldGen.Prop.DRY_SHRUB: 2,
 	WorldGen.Prop.ROCK: 3,
 	WorldGen.Prop.RED_ROCK: 3,
+	WorldGen.Prop.REEDS: 2,
 }
 
 ## Props further than this (m) fade out, so small things don't cost much far away.
 const DRAW_DISTANCE := {
 	WorldGen.Prop.FLOWERS: 90.0,
 	WorldGen.Prop.BUSH: 180.0,
+	WorldGen.Prop.REEDS: 170.0,
 	WorldGen.Prop.DRY_SHRUB: 160.0,
 	WorldGen.Prop.ROCK: 300.0,
 	WorldGen.Prop.RED_ROCK: 320.0,
@@ -105,6 +110,8 @@ static func _build_mesh(prop: int, variant: int) -> ArrayMesh:
 			_rock(st, RED_STONE, variant)
 		WorldGen.Prop.FLOWERS:
 			_flowers(st)
+		WorldGen.Prop.REEDS:
+			_reeds(st, variant)
 	var result := st.commit()
 	result.surface_set_material(0, _material)
 	return result
@@ -227,6 +234,38 @@ static func _flowers(st: SurfaceTool) -> void:
 		_cylinder(st, 0.015, 0.015, stem, 4, spots[i] + Vector3(0, stem * 0.5, 0), Color(0.3, 0.46, 0.24), 0.0)
 		_cylinder(st, 0.1, 0.07, 0.04, 6, spots[i] + Vector3(0, stem, 0), petals[i % petals.size()], 0.0)
 		_cylinder(st, 0.035, 0.035, 0.05, 5, spots[i] + Vector3(0, stem + 0.02, 0), Color(0.92, 0.74, 0.27), 0.0)
+
+
+## A stand of reeds: thin blades that lean apart, and a few with a brown head on top.
+static func _reeds(st: SurfaceTool, variant: int) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 40 + variant
+	for i in 15 + variant * 5:
+		var turn := rng.randf() * TAU
+		var away := sqrt(rng.randf()) * (0.55 + 0.2 * variant)
+		var foot := Vector3(cos(turn) * away, -0.45, sin(turn) * away * 0.75)
+		var tall := rng.randf_range(0.95, 1.65)
+		var lean := Vector3(cos(turn), 0.0, sin(turn)) * rng.randf_range(0.05, 0.3) + Vector3(0.08, 0.0, 0.0)
+		var tip := foot + Vector3(0.0, tall, 0.0) + lean * tall
+		var color := REED_GREEN.lerp(REED_DRY, rng.randf() * 0.75)
+		if i % 4 == 0:
+			_stalk(st, foot, tip, 0.012, color.lightened(0.05))
+			_stalk(st, tip - (tip - foot).normalized() * 0.2, tip, 0.032, REED_HEAD)
+			continue
+		# A blade: two thin facets that bend over at the top.
+		var wide := Vector3(-sin(turn + 0.6), 0.0, cos(turn + 0.6)) * 0.028
+		var mid := foot.lerp(tip, 0.6) - lean * 0.12 * tall
+		for way: float in [1.0, -1.0]:
+			var out := Vector3(cos(turn), 0.4, sin(turn)) * way
+			LowPoly.add_triangle(st, foot - wide, foot + wide, mid + wide, color.darkened(0.06), out)
+			LowPoly.add_triangle(st, foot - wide, mid + wide, mid - wide, color.darkened(0.06), out)
+			LowPoly.add_triangle(st, mid - wide, mid + wide, tip, color.lightened(0.05), out)
+
+
+static func _stalk(st: SurfaceTool, from: Vector3, to: Vector3, thick: float, color: Color) -> void:
+	var up := (to - from).normalized()
+	var side := up.cross(Vector3.FORWARD).normalized()
+	_cylinder(st, thick, thick, from.distance_to(to), 5, (from + to) * 0.5, color, 0.0, Basis(side, up, side.cross(up)).get_euler())
 
 
 # --- Rocks -------------------------------------------------------------------------

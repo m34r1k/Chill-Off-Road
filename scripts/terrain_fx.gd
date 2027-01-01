@@ -6,7 +6,8 @@ extends Node3D
 ##   sand    big pale dust clouds
 ##   grass   now and then a thin blade of grass
 ##   gravel  little grey chips and a faint dust
-##   snow    nothing
+##   water   a fan of spray, and rings that spread over the surface
+##   snow    nothing, and nor does ice
 ## The faster the car goes, the more they throw up (sliding adds a little), and
 ## crawling through mud throws up none at all. Rain turns dirt to mud.
 
@@ -14,7 +15,8 @@ extends Node3D
 @export var world_path: NodePath
 @export var atmosphere_path: NodePath
 
-const MUD_GRIP := 0.88   ## Tyres grip a little less in mud.
+## Tyres grip a little less in mud and on the bed of a lake, and hardly at all on ice.
+const GRIP := {World.Surface.MUD: 0.88, World.Surface.WATER: 0.85, World.Surface.ICE: 0.19}
 
 ## How strongly each kind of particle shows on each surface (0 = none).
 const STYLE := {
@@ -24,10 +26,12 @@ const STYLE := {
 	World.Surface.SAND: {"puff": 1.0, "chip": 0.3},
 	World.Surface.GRAVEL: {"chip": 0.9, "puff": 0.22},
 	World.Surface.SNOW: {},
+	World.Surface.WATER: {"splash": 1.0, "ring": 1.0},
+	World.Surface.ICE: {},
 }
 ## Size of the dust puffs per surface.
 const PUFF_SIZE := {World.Surface.DIRT: 1.0, World.Surface.SAND: 1.8, World.Surface.GRAVEL: 0.7}
-const KINDS := ["puff", "chip", "clump", "drop", "blade"]
+const KINDS := ["puff", "chip", "clump", "drop", "blade", "splash", "ring"]
 const FULL_SPEED := 14.0        ## Speed (m/s) at which tyres throw up the most.
 const MUD_TINT := Color(0.34, 0.22, 0.12)   ## Keeps flying mud a warm brown against the blue skylight.
 const MUD_MIN_SPEED := 3.3      ## Below this (12 km/h) mud just squelches: no particles.
@@ -96,7 +100,7 @@ func _process(_delta: float) -> void:
 			fx.color = found[1]
 			fx.depth = found[2] if found.size() > 2 else 0.0
 			fx.wheel.road_lift = _world.road_lift_local(fx.wheel.contact_point)
-			fx.wheel.surface_grip = MUD_GRIP if fx.surface == World.Surface.MUD else 1.0
+			fx.wheel.surface_grip = GRIP.get(fx.surface, 1.0)
 	for fx in _wheels:
 		_drive(fx)
 
@@ -124,6 +128,9 @@ func _drive(fx: WheelFX) -> void:
 			emitter.emitting = false
 			continue
 		emitter.global_transform = mud_xform if kind in ["clump", "drop"] else xform
+		if kind in ["splash", "ring"]:
+			# From the surface, not from the bed where the tyre is.
+			emitter.global_position.y = wheel.contact_point.y + fx.depth + 0.03
 		emitter.amount_ratio = clampf(amount, 0.0, 1.0)
 		var material := emitter.process_material as ParticleProcessMaterial
 		material.color = _tint(kind, fx.surface, fx.color)
@@ -146,6 +153,8 @@ func _intensity(fx: WheelFX, speed: float) -> float:
 		# Shallow mud has less to give than deep mud.
 		var plenty := remap(clampf(fx.depth, 0.05, 0.2), 0.05, 0.2, 0.65, 1.25)
 		return clampf((pace + fx.wheel.slip * 0.2 * pace) * plenty, 0.0, 1.0)
+	if fx.surface == World.Surface.WATER:
+		return clampf(smoothstep(0.4, 9.0, speed) * clampf(fx.depth / 0.12, 0.3, 1.0), 0.0, 1.0)
 	return clampf(smoothstep(1.0, FULL_SPEED, speed) + fx.wheel.slip * 0.3, 0.0, 1.0)
 
 
@@ -168,6 +177,10 @@ func _tint(kind: String, surface: int, ground: Color) -> Color:
 			return ground.lerp(MUD_TINT, 0.6).darkened(0.1)
 		"blade":
 			return ground.darkened(0.05)
+		"splash":
+			return Color(0.66, 0.75, 0.77)
+		"ring":
+			return Color(0.74, 0.81, 0.82, 0.26)
 	return ground
 
 
@@ -261,6 +274,32 @@ func _make_emitter(kind: String) -> GPUParticles3D:
 			material.particle_flag_align_y = true
 			material.scale_curve = _curve([Vector2(0.0, 1.0), Vector2(0.8, 1.0), Vector2(1.0, 0.0)])
 
+		"splash":
+			# A sheet of drops thrown up and out to the sides.
+			emitter.amount = 90
+			emitter.lifetime = 0.85
+			_across_tyre(material)
+			material.direction = Vector3(0.0, 1.0, 0.35)
+			material.spread = 48.0
+			material.gravity = Vector3(0.0, -9.8, 0.0)
+			speed = Vector2(1.0, 4.4)
+			material.scale_min = 0.02
+			material.scale_max = 0.06
+			material.particle_flag_align_y = true
+			material.scale_curve = _curve([Vector2(0.0, 1.0), Vector2(0.8, 0.9), Vector2(1.0, 0.0)])
+		"ring":
+			# Rings that widen and fade where the tyre has been.
+			emitter.amount = 7
+			emitter.lifetime = 1.9
+			material.inherit_velocity_ratio = 0.0
+			material.direction = Vector3.UP
+			material.spread = 0.0
+			material.gravity = Vector3.ZERO
+			material.scale_min = 0.8
+			material.scale_max = 1.25
+			material.scale_curve = _curve([Vector2(0.0, 0.25), Vector2(1.0, 1.0)])
+			material.color_ramp = _fade([Vector2(0.0, 0.0), Vector2(0.1, 1.0), Vector2(1.0, 0.0)])
+
 	emitter.set_meta("speed_min", speed.x)
 	emitter.set_meta("speed_max", speed.y)
 	return emitter
@@ -308,6 +347,27 @@ func _build_meshes() -> void:
 	wet.metallic_specular = 0.2
 	_meshes["clump"] = _lump(Vector3(1.0, 0.7, 0.8), 6, 3, 0.7, wet)
 	_meshes["drop"] = _lump(Vector3(0.7, 2.2, 0.7), 5, 2, 0.2, wet)
+
+	# Water: bright little drops, and a flat ring.
+	var clear := StandardMaterial3D.new()
+	clear.vertex_color_use_as_albedo = true
+	clear.roughness = 0.25
+	_meshes["splash"] = _lump(Vector3(0.7, 1.7, 0.7), 5, 2, 0.15, clear)
+	var ring := PlaneMesh.new()
+	ring.size = Vector2(2.4, 2.4)
+	var ripple := soft.duplicate() as StandardMaterial3D
+	ripple.billboard_mode = BaseMaterial3D.BILLBOARD_DISABLED
+	ripple.render_priority = 1
+	var band := Gradient.new()
+	band.offsets = PackedFloat32Array([0.0, 0.7, 0.84, 0.92, 1.0])
+	band.colors = PackedColorArray([Color(1, 1, 1, 0), Color(1, 1, 1, 0.04), Color(1, 1, 1, 0.75), Color(1, 1, 1, 0.1), Color(1, 1, 1, 0)])
+	var band_texture := blob_texture.duplicate() as GradientTexture2D
+	band_texture.gradient = band
+	band_texture.width = 128
+	band_texture.height = 128
+	ripple.albedo_texture = band_texture
+	ring.material = ripple
+	_meshes["ring"] = ring
 
 	var blade := BoxMesh.new()
 	blade.size = Vector3(0.025, 0.2, 0.008)

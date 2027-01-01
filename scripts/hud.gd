@@ -188,7 +188,9 @@ func _on_engine_switched() -> void:
 
 
 func _on_engine_started(worked: bool) -> void:
-	if not worked:
+	if not worked and _car.drivetrain.flooded:
+		tell(["It won't start with its air intake under water. R / Y takes you back to the shore."], Settings.accent())
+	elif not worked:
 		tell(["The engine won't start. R / Y repairs the car."], Settings.accent())
 
 

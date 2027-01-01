@@ -9,7 +9,7 @@ static var _meshes := {}
 
 
 ## A short burst of bits flying out from `at`, mostly along `push`.
-## kind: "bark", "leaves", "rock", "dirt", "cactus", "paint".
+## kind: "bark", "leaves", "rock", "dirt", "cactus", "paint", "water".
 static func burst(parent: Node, at: Vector3, kind: String, push: Vector3, color := Color.WHITE, strength := 1.0) -> void:
 	var direction := push.normalized() if push.length() > 0.01 else Vector3.UP
 	match kind:
@@ -25,6 +25,9 @@ static func burst(parent: Node, at: Vector3, kind: String, push: Vector3, color 
 		"dirt":
 			_spray(parent, at, direction, "clump", color, roundi(12 * strength), Vector2(1.5, 4.0), Vector2(0.06, 0.14), 50.0)
 			_puffs(parent, at, direction, Color(color.lightened(0.15), 0.45), roundi(6 * strength), 1.2)
+		"water":
+			_spray(parent, at, direction, "clump", Color(0.62, 0.72, 0.74), roundi(46 * strength), Vector2(2.0, 3.5 + 4.5 * strength), Vector2(0.025, 0.08), 38.0, -9.8, 1.1)
+			_puffs(parent, at, direction, Color(0.85, 0.9, 0.9, 0.3), roundi(9 * strength), 1.1)
 		"cactus":
 			_spray(parent, at, direction, "chip", color, roundi(14 * strength), Vector2(1.5, 4.0), Vector2(0.05, 0.1), 50.0)
 		"tire":

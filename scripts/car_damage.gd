@@ -7,7 +7,8 @@ extends Node3D
 ## keeps the car moving and doesn't count.
 ##   - Every crash throws up bits of whatever was hit (bark and leaves, rock
 ##     chips, dirt) and a few flakes of paint, and shakes the camera.
-##   - Trees take a knock and fall after a dozen (see Vegetation).
+##   - Trees fall when hit fast enough or often enough (see Vegetation), and the car
+##     carries on with the speed it has left.
 ##   - The engine has a condition from 1 to 0. What a crash costs it depends on
 ##     how hard the car hit (twice the speed does far more than twice the harm,
 ##     and a glancing blow does less) and on where: the nose, right in front of
@@ -27,6 +28,7 @@ extends Node3D
 ##     the ground too hard, or meets a cactus. The air pressure matters: a soft
 ##     tire gives way round a rock but gets pinched in a hard landing, and a hard
 ##     one the other way round.
+##   - Water in the engine stops it and wears it too (see Wading).
 ##   - At 0 it smokes and dies over a few seconds, and catches fire if the last
 ##     hit was a hard one. Only a single huge hit blows the car up.
 ##   - Whatever is hit gets bent out of shape (see CarDents), by how fast it was
@@ -62,6 +64,7 @@ const ROCK_POPS := 4.4          ## A rock: about 27 km/h over a small one.
 const GROUND_POPS := 7.5        ## Open ground: a drop of about 3 m.
 const SPINES_POP := 0.6         ## A cactus on the ground.
 const TIRE_REACH := 0.75        ## How near a wheel a crash has to be to cut its tire (m).
+const DROWNING := 0.3           ## What swallowing water costs the engine.
 const MISSES_BELOW := 0.9       ## ...and where it starts to miss beats.
 const ENGINE_DIES_IN := 7.0     ## Seconds of smoking before the engine stops.
 const CRASH_WINDOW := 14        ## Physics steps (~0.12 s) a crash's speed loss must happen within.
@@ -375,7 +378,7 @@ func _find_hit(before: Vector3) -> Dictionary:
 ## roof or side, or clipping a tree in passing.
 func _slam(velocity: Vector3, spin: Vector3) -> void:
 	var body_state := PhysicsServer3D.body_get_direct_state(_car.get_rid())
-	if body_state == null or _since_dent < 0.3 or Settings.chill():
+	if body_state == null or _since_dent < 0.3:
 		return
 	var fastest := HARMLESS_KMH / 3.6
 	var found := -1
@@ -397,6 +400,11 @@ func _slam(velocity: Vector3, spin: Vector3) -> void:
 		var owner := collider.shape_owner_get_owner(collider.shape_find_owner(body_state.get_contact_collider_shape(found))) as Node
 		if owner and owner.has_meta("prop_index"):
 			kind = "post" if _prop(collider, owner) in WorldGen.TREES else "lump"
+			if kind == "post":
+				var kmh := fastest * 3.6
+				_vegetation.hit_tree(collider.get_parent(), owner.get_meta("prop_index"), at, velocity.normalized(), clampf((kmh - 5.0) / 35.0, 0.0, 1.0), kmh)
+	if Settings.chill():
+		return
 	_dent(at, body_state.get_contact_local_normal(found), velocity.normalized(), fastest * 3.6, kind)
 
 
@@ -503,6 +511,8 @@ func _crash(hit: Dictionary, before: Vector3) -> void:
 	var collider: Object = hit.collider
 	var handled := false
 	var what := "the ground"
+	var impact: float = hit.impact if hit.has("impact") else kmh * hit.square
+	var kept := 0.0         # Of the speed, by going right through a tree.
 	if collider is StaticBody3D and collider.has_meta("fallen"):
 		what = "a fallen cactus" if collider.get_meta("fallen") == WorldGen.Prop.CACTUS else "a fallen tree"
 	elif collider is StaticBody3D:
@@ -516,7 +526,7 @@ func _crash(hit: Dictionary, before: Vector3) -> void:
 			if prop in WorldGen.TREES:
 				what = "a cactus" if prop == WorldGen.Prop.CACTUS else "a tree"
 				if kmh >= TREE_KNOCK_KMH:
-					_vegetation.hit_tree(chunk, index, at, direction, strength)
+					kept = _vegetation.hit_tree(chunk, index, at, direction, strength, impact)
 				handled = true
 			elif prop in WorldGen.ROCKS:
 				what = "a rock"
@@ -526,6 +536,9 @@ func _crash(hit: Dictionary, before: Vector3) -> void:
 	if not handled:
 		var ground: Color = _world.surface_at_local(at)[1]
 		Effects.burst(self, at, "dirt", -direction, ground, 0.6 + strength)
+	if kept > 0.0:
+		_car.linear_velocity = Vector3(before.x * kept, _car.linear_velocity.y, before.z * kept)
+		_car.angular_velocity *= 0.3
 	if Settings.chill():
 		_shake = maxf(_shake, 0.1 + 0.3 * strength)
 		crashed.emit(kmh, what)
@@ -534,14 +547,13 @@ func _crash(hit: Dictionary, before: Vector3) -> void:
 	_shake = maxf(_shake, 0.2 + 0.6 * strength)
 	crashed.emit(kmh, what)
 
-	var impact: float = hit.impact if hit.has("impact") else kmh * hit.square
 	var kind := "post" if what in ["a tree", "a cactus"] else ("lump" if what in ["a rock", "a fallen tree", "a fallen cactus"] else "flat")
 	if _popped.is_empty():
 		_pop_cause = "the crash"
 	if what in ["a rock", "a cactus", "a fallen cactus"] and _tire_rest <= 0.0:
 		_cut_tires(at, "a rock" if what == "a rock" else "a cactus", impact / 3.6)
 	var depth := _dent(at, hit.normal, direction, impact, kind)
-	if depth > 0.05 and not hit.has("impact"):
+	if depth > 0.05 and not hit.has("impact") and kept == 0.0:
 		# The nose gives way, so the car keeps going that little bit further.
 		_car.linear_velocity = direction * minf(before.length() * 0.45, depth / 0.07)
 
@@ -706,10 +718,24 @@ func _pop_text() -> String:
 	return text % tires + _flat_effect(_popped)
 
 
-## Tells the player what has just gone wrong, or got worse.
-func _tell() -> void:
+## The engine has swallowed water and stopped. In Real mode it's the worse for it.
+func drown(news: String) -> void:
+	if not Settings.chill() and state != State.WRECKED:
+		hits.append({"what": "water", "where": "", "part": "engine", "kmh": 0.0, "cost": DROWNING, "left": engine, "under": false, "plate": false})
+		engine = maxf(engine - DROWNING, 0.0)
+		_feel()
+		if engine <= 0.0:
+			_last_straw = hits.size() - 1
+			_burn_when_dead = false
+			_die()
+			return
+	_tell(news)
+
+
+## Tells the player what has just gone wrong, or got worse, after any other `news`.
+func _tell(news := "") -> void:
 	var now := {}
-	var lines := PackedStringArray()
+	var lines := PackedStringArray([news] if news else [])
 	for fault in faults():
 		now[fault[0]] = fault[1]
 		if fault[0] == "flat" and not _popped.is_empty():
@@ -804,6 +830,8 @@ func why() -> String:
 		return ""
 	var last := hits[_last_straw]
 	var text := "You hit %s %s at %s." % [last.what, last.where, Settings.speed_text(last.kmh / 3.6)]
+	if last.what == "water":
+		text = "Water got into the engine." + ("" if Settings.read("snorkel") else " Without a snorkel it breathes through the nose.")
 	if last.under:
 		text = "You came down on %s at %s, and it hit the bottom of the %s." if last.what == "the ground" else "You drove onto %s at %s, and it hit the bottom of the %s."
 		text = text % [last.what, Settings.speed_text(last.kmh / 3.6), last.part]
@@ -822,7 +850,9 @@ func why() -> String:
 				worst = hit
 		var worn := maxi(roundi(last.left * 100.0), 1)
 		var worst_text := "%s, %s, at %s" % [worst.what, worst.where, Settings.speed_text(worst.kmh / 3.6)]
-		if earlier.size() == 1:
+		if worst.what == "water":
+			text += " Water it swallowed earlier had already worn it down to %d%%." % worn
+		elif earlier.size() == 1:
 			text += " An earlier crash had already worn the %s down to %d%%.\nThat one: %s." % [last.part, worn, worst_text]
 		else:
 			text += " Earlier crashes had already worn the %s down to %d%%.\nThe worst of those: %s." % [last.part, worn, worst_text]

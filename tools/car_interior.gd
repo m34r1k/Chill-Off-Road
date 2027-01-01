@@ -9,7 +9,7 @@ const THICK := 0.035           ## Of the lining above the belt line.
 const CEILING := 0.962
 const FRONT := -0.725
 var _rear: float: ## Where the cabin ends.
-	get: return rear_glass_z - 0.025 if rear_glass_z > 1.3 else rear_glass_z - 0.03
+	get: return rear_glass_z - (0.025 if bed == Vector2.ZERO else 0.03)
 
 
 # --- Lining ------------------------------------------------------------------------
@@ -26,7 +26,7 @@ func build_lining() -> Dictionary:
 	b.quad("carpet", Vector3(-WALL, 0.0, FRONT), Vector3(WALL, 0.0, FRONT), Vector3(WALL, FLOOR, -0.5), Vector3(-WALL, FLOOR, -0.5), Vector3(0.0, 0.5, 1.0))
 	b.quad("plastic", Vector3(-WALL, 0.0, FRONT), Vector3(WALL, 0.0, FRONT), Vector3(WALL, CABIN_BASE, FRONT + 0.06), Vector3(-WALL, CABIN_BASE, FRONT + 0.06), Vector3.BACK)
 	# Rear wheel arches, and the tailgate.
-	for side in [1.0, -1.0] if _rear > 1.0 else []:
+	for side in [1.0, -1.0] if bed == Vector2.ZERO else []:
 		var arch := []
 		for z in [0.8, 0.9, _rear]:
 			var h := 0.085 if z > 0.85 else -0.1
@@ -109,7 +109,12 @@ func _rear_card(b: MeshBuilder, side: float) -> void:
 	_chamfer_box(b, "seat", Vector3(0.768 * side, 0.215, 0.92), Vector3(0.03, 0.12, 0.68), 0.01)
 	_box(b, "inlay", Vector3(0.765 * side, 0.305, 0.92), Vector3(0.018, 0.03, 0.72))
 	_chamfer_box(b, "seat_side", Vector3(0.74 * side, 0.125, 0.96), Vector3(0.075, 0.045, 0.32), 0.014)
-	_chamfer_box(b, "plastic", Vector3(0.79 * side, 0.24, 1.58), Vector3(0.05, 0.24, 0.48), 0.014)
+	if bed == Vector2.ZERO:
+		_chamfer_box(b, "plastic", Vector3(0.79 * side, 0.24, 1.58), Vector3(0.05, 0.24, 0.48), 0.014)
+	else:
+		# The door's shelf, as low as on the front ones: there's no wheel in the way.
+		_chamfer_box(b, "plastic", Vector3(0.79 * side, -0.07, 0.92), Vector3(0.05, 0.27, 0.76), 0.014)
+		_chamfer_box(b, "plastic", Vector3(0.745 * side, -0.14, 0.86), Vector3(0.06, 0.11, 0.42), 0.014)
 
 
 func _belt_strap(b: MeshBuilder, side: float) -> void:
@@ -649,9 +654,17 @@ func build_tilt_car(from_side: bool) -> ArrayMesh:
 	var b := MeshBuilder.new()
 	var shapes := []
 	if from_side:
-		var long := rear_glass_z > 1.3
-		shapes = [[-0.0175, -0.0035, 0.0175, 0.0025], [-0.0165, 0.0025, 0.0055, 0.009]] if long else [[-0.0225, -0.0035, 0.0185, 0.0025], [-0.0066, 0.0025, 0.0045, 0.009]]
-		for x in [-0.011, 0.011] if long else [-0.0148, 0.0131]:
+		# The nose is to the right.
+		var wheels := [-0.011, 0.011]
+		if bed == Vector2.ZERO:
+			shapes = [[-0.0175, -0.0035, 0.0175, 0.0025], [-0.0165, 0.0025, 0.0055, 0.009]]
+		elif rear_glass_z < 1.3:
+			shapes = [[-0.0225, -0.0035, 0.0185, 0.0025], [-0.0066, 0.0025, 0.0045, 0.009]]
+			wheels = [-0.0148, 0.0131]
+		else:
+			shapes = [[-0.0245, -0.0035, 0.0195, 0.0025], [-0.0108, 0.0025, 0.0068, 0.009]]
+			wheels = [-0.0168, 0.0143]
+		for x: float in wheels:
 			_disc(b, "glow", Vector3(x, -0.0042, 0.0), Vector3.BACK, 0.0045, 0.0006, 10)
 	else:
 		shapes = [[-0.0105, -0.0035, 0.0105, 0.0035], [-0.0085, 0.0035, 0.0085, 0.0105], [-0.0115, -0.009, -0.0065, -0.0035], [0.0065, -0.009, 0.0115, -0.0035]]

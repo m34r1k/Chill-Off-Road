@@ -11,7 +11,7 @@ extends RefCounted
 ## plants are all mixed by those weights.
 
 enum Biome { MEADOW, PINE_FOREST, AUTUMN_WOODS, DESERT, ALPINE }
-enum Prop { PINE, ROUND_TREE, AUTUMN_ORANGE, AUTUMN_RED, AUTUMN_YELLOW, BUSH, CACTUS, DRY_SHRUB, ROCK, RED_ROCK, FLOWERS }
+enum Prop { PINE, ROUND_TREE, AUTUMN_ORANGE, AUTUMN_RED, AUTUMN_YELLOW, BUSH, CACTUS, DRY_SHRUB, ROCK, RED_ROCK, FLOWERS, REEDS }
 
 const BIOME_COUNT := 5
 const BIOME_NAMES := ["Meadow", "Pine forest", "Autumn woods", "Desert", "Alpine"]
@@ -45,6 +45,16 @@ const STRATA := [Color(0.69, 0.43, 0.3), Color(0.6, 0.35, 0.26), Color(0.76, 0.5
 const GRANITE := [Color(0.42, 0.42, 0.44), Color(0.36, 0.37, 0.4)]
 const SNOW := Color(0.92, 0.94, 0.97)
 const SNOW_LINE := 36.0
+## Wet ground along a shore, per biome, and how far it reaches from the water (m).
+const SHORE := [
+	Color(0.47, 0.42, 0.31), Color(0.36, 0.32, 0.25), Color(0.45, 0.38, 0.27), Color(0.68, 0.54, 0.38), Color(0.47, 0.45, 0.42),
+]
+const SHORE_WIDTH := 2.6
+## Around frozen water there's snow on the ground, however low it lies.
+const FROST_WIDTH := 30.0
+## Water and ice as seen from high up (on the map).
+const WATER := Color(0.25, 0.39, 0.43)
+const ICE := Color(0.73, 0.82, 0.86)
 
 ## What grows where: per biome, [prop, chance per scatter point].
 const FLORA := [
@@ -67,12 +77,14 @@ const PROP_SIZE := {
 	Prop.ROCK: [0.6, 2.6, 0.3],
 	Prop.RED_ROCK: [0.8, 3.0, 0.3],
 	Prop.FLOWERS: [0.8, 1.3, 0.0],
+	Prop.REEDS: [0.8, 1.35, 0.05],
 }
 const TREES := [Prop.PINE, Prop.ROUND_TREE, Prop.AUTUMN_ORANGE, Prop.AUTUMN_RED, Prop.AUTUMN_YELLOW, Prop.CACTUS]
 const ROCKS := [Prop.ROCK, Prop.RED_ROCK]
 const SCATTER_SPACING := 5.0
 
 var world_seed: int
+var lakes: Lakes
 
 var _temperature: FastNoiseLite
 var _moisture: FastNoiseLite
@@ -91,6 +103,7 @@ var _patches: FastNoiseLite
 
 func _init(seed_value: int) -> void:
 	world_seed = seed_value
+	lakes = Lakes.new(seed_value)
 	_temperature = _noise(1, 0.0005, 3)
 	_moisture = _noise(2, 0.0005, 3)
 	_warp = _noise(3, 0.002, 2)
@@ -147,6 +160,17 @@ func height_at(x: float, z: float) -> float:
 
 ## Height when the biome weights are already known (saves recomputing them).
 func height_with(x: float, z: float, weights: PackedFloat32Array) -> float:
+	var h := _land(x, z, weights)
+	var lake := lakes.near(self, x, z)
+	return h if lake == null else lakes.shaped(lake, x, z, h)
+
+
+## Height as it would be if nowhere held any water.
+func land_at(x: float, z: float) -> float:
+	return _land(x, z, biome_weights(x, z))
+
+
+func _land(x: float, z: float, weights: PackedFloat32Array) -> float:
 	var h := _continent.get_noise_2d(x, z) * 10.0
 	for i in BIOME_COUNT:
 		if weights[i] > 0.002:
@@ -163,12 +187,28 @@ func ground_color(weights: PackedFloat32Array, flatness: float, height: float) -
 	return color
 
 
+## How much snow lies at a point, 0..1: on high ground in the mountains, and round
+## frozen water.
+func snow_at(x: float, z: float, weights: PackedFloat32Array, flatness: float, height: float) -> float:
+	var alpine := weights[Biome.ALPINE]
+	if alpine < 0.01:
+		return 0.0
+	var snow := clampf((height - SNOW_LINE) / 6.0, 0.0, 1.0)
+	var lake := lakes.near(self, x, z)
+	if lake and lake.frozen:
+		var out := lake.edge(x, z) + _patches.get_noise_2d(x * 3.0, z * 3.0) * 9.0
+		snow = maxf(snow, 1.0 - smoothstep(FROST_WIDTH * 0.35, FROST_WIDTH, out))
+	return minf(alpine * 1.25, 1.0) * snow * smoothstep(0.6, 0.8, flatness)
+
+
 ## Ground colour at a world position, with natural variation on top of the
 ## biome colour: slow patches of drier and lusher ground, and layered rock
 ## (strata) on steep desert faces and mountain cliffs.
 func ground_color_at(x: float, z: float, weights: PackedFloat32Array, flatness: float, height: float) -> Color:
 	var color := ground_color(weights, flatness, height)
-	var snow := weights[Biome.ALPINE] * clampf((height - SNOW_LINE) / 6.0, 0.0, 1.0) * smoothstep(0.6, 0.8, flatness)
+	var snow := snow_at(x, z, weights, flatness, height)
+	if snow > 0.0:
+		color = color.lerp(SNOW, snow)
 	var patch := _patches.get_noise_2d(x, z) * (1.0 - snow)
 	if patch > 0.0:
 		var dry := Color(0.0, 0.0, 0.0)
@@ -188,6 +228,14 @@ func ground_color_at(x: float, z: float, weights: PackedFloat32Array, flatness: 
 		var alpine := weights[Biome.ALPINE] * steep
 		if alpine > 0.01:
 			color = color.lerp(GRANITE[posmod(floori(layer / 3.5), 2)], alpine * 0.6)
+	var lake := lakes.near(self, x, z)
+	if lake and not lake.frozen:
+		var out := lake.edge(x, z) + patch * 1.5
+		if out < SHORE_WIDTH:
+			var wet := Color(0.0, 0.0, 0.0)
+			for i in BIOME_COUNT:
+				wet += SHORE[i] * weights[i]
+			color = color.lerp(wet, 1.0 - smoothstep(0.2, SHORE_WIDTH, out))
 	color.a = 1.0
 	return color
 
@@ -216,6 +264,13 @@ func scatter(coord: Vector2i, chunk_size: float) -> Array:
 			var z := base.y + lz
 			var weights := biome_weights(x, z)
 			var prop := _pick_prop(_pick_biome(weights, biome_roll), prop_roll, x, z)
+			var lake := lakes.near(self, x, z)
+			if lake:
+				var out := lake.edge(x, z)
+				if out < 1.2:
+					# Nothing grows in the water but reeds, in the shallows.
+					var reedy := prop_roll < 0.75 and out > -2.6 and not lake.frozen and _clearings.get_noise_2d(x * 6.0, z * 6.0) > -0.12
+					prop = Prop.REEDS if reedy else -1
 			if prop < 0:
 				continue
 			var h := height_with(x, z, weights)
@@ -281,9 +336,6 @@ func _biome_ground(biome: int, flatness: float, height: float) -> Color:
 		color = palette[0].lerp(palette[1], inverse_lerp(0.9, 0.75, flatness))
 	else:
 		color = palette[1].lerp(palette[2], clampf(inverse_lerp(0.75, 0.55, flatness), 0.0, 1.0))
-	if biome == Biome.ALPINE:
-		var snow := clampf((height - SNOW_LINE) / 6.0, 0.0, 1.0) * smoothstep(0.6, 0.8, flatness)
-		color = color.lerp(SNOW, snow)
 	return color
 
 

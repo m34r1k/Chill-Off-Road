@@ -5,7 +5,8 @@
 This starts from nothing, so it throws away changes made by hand in suv.blend.
 To keep those, leave this alone and only run art/export_car.py.
 
-The pickup (art/model_dingo.py) is made from the same pieces, with other sizes.
+The pickups (art/model_dingo.py and art/model_dingo_crew.py) are made from the same
+pieces, with other sizes.
 
 Everything here is in the game's own axes (x to the right, y up, z to the back,
 meters) and turned into Blender's at the very end. The parts of the car that
@@ -32,6 +33,7 @@ HANDLES, HINGES = (.345, 1.175), (-.55, .55)                        # At the bac
 STRIPS = ((-.58, .485), (.515, .6, .67, .74, .8))                 # Each rubbing strip, by the points it follows.
 FUEL_FLAP = 1.62
 STEP, STEP_LENGTH = 0.0, 1.44                                        # Its middle, and how long it is.
+PADS, BRACKETS = (-.42, 0, .42), (-.5, .5)                           # What's on the step and under it, from its middle.
 
 # What each material looks like in Blender. The game uses its own by the same names.
 COLORS = {
@@ -751,10 +753,10 @@ def sides(b):
         b.face(mat, ring, (1, 0, 0))
     # Steps between the wheels: a plate on two brackets, with grip pads.
     b.box("trim", (.9, -.321, STEP), (.17, .042, STEP_LENGTH), .01, both=True)
-    for z in (STEP - .42, STEP, STEP + .42):
-        b.box("plate", (.91, -.2985, z), (.11, .006, .3), .002, both=True)
-    for z in (STEP - .5, STEP + .5):
-        b.box("trim", (.8, -.335, z), (.18, .04, .05), .006, both=True)
+    for z in PADS:
+        b.box("plate", (.91, -.2985, STEP + z), (.11, .006, .3), .002, both=True)
+    for z in BRACKETS:
+        b.box("trim", (.8, -.335, STEP + z), (.18, .04, .05), .006, both=True)
     # Radio aerial on the left wing.
     b.turned("trim", (-.825, .375, -.84), (-.1, 1, 0), [(.014, 0), (.01, .03)], 7, close=True)
     b.tube("trim", [(-.828, .4, -.84), (-.84, .58, -.825), (-.855, .84, -.79)], .0035, 4)

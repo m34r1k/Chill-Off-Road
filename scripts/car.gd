@@ -33,6 +33,8 @@ var surface_grip := 1.0 ## Multiplies tyre grip; weather lowers it slightly when
 var distance_driven := 0.0 ## Metres driven on the ground this session.
 var power := 1.0           ## Engine health: 1 = fine, 0 = the engine has died.
 var drivetrain := Drivetrain.new()
+## Given a spot, returns where the car can really be put down (scene space). Set by Wading.
+var footing := Callable()
 var wrecked := false       ## Done for: no driving until it has been repaired.
 
 ## Where the pedals and the handbrake are, for the interior (0..1).
@@ -338,6 +340,7 @@ func place(xform: Transform3D) -> void:
 		_recovering = false
 		_flipped_time = 0.0
 		freeze = false
+		freeze_mode = FREEZE_MODE_STATIC
 	spawn_transform = xform
 	global_transform = xform
 	linear_velocity = Vector3.ZERO
@@ -387,8 +390,11 @@ func set_upright() -> void:
 	if not _recovering: # it has been moved somewhere else meanwhile
 		return
 	_in_the_dark()
+	if footing.is_valid():
+		global_position = footing.call(global_position)
 	_stand(recover_height)
 	freeze = false
+	freeze_mode = FREEZE_MODE_STATIC
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
 	_recovering = false
@@ -419,6 +425,7 @@ func _beside_things(spot: Transform3D, up: float) -> Transform3D:
 	box.size = Vector3(1.9, 0.7, (body.shape as BoxShape3D).size.z + 0.2)
 	var query := PhysicsShapeQueryParameters3D.new()
 	query.shape = box
+	query.collision_mask = collision_mask # it can stand in water
 	query.exclude = [get_rid()]
 	for attempt in 8:
 		query.transform = spot * body.transform
@@ -494,5 +501,6 @@ func _check_flip(delta: float) -> void:
 func _ground_height_below(point: Vector3) -> float:
 	var query := PhysicsRayQueryParameters3D.create(point + Vector3.UP * 300.0, point + Vector3.DOWN * 200.0)
 	query.exclude = [get_rid()]
+	query.collision_mask = collision_mask
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	return hit.position.y if hit else point.y

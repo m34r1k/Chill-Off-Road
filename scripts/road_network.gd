@@ -16,6 +16,8 @@ const FLAT_EDGE := 3.8              ## The ground fully follows the road out to 
 const SHOULDER := 16.0              ## ...and is back to untouched terrain by here at most.
 const STEP := 2.0                   ## Spacing of road points along a road.
 const SMOOTH_RADIUS := 8            ## Points either side averaged for the road's height.
+const WATER_COST := 9.0            ## Roads would rather go this many times as far than through a lake...
+const POND_COST := -0.75           ## ...but will go a little out of their way to splash through a pond.
 const MAX_GRADE := 0.28             ## Steepest climb allowed; steeper ground is cut or filled.
 
 ## Dirt colours per biome (same order as WorldGen.Biome).
@@ -85,7 +87,11 @@ func mud_color(dirt: Color, mud: float, softness: float) -> Color:
 
 ## Where the junction of a grid cell is, in world x/z.
 func junction(cell: Vector2i) -> Vector2:
-	return Vector2((cell.x + 0.2 + 0.6 * _hash01(cell, 1)) * CELL, (cell.y + 0.2 + 0.6 * _hash01(cell, 2)) * CELL)
+	return junction_of(cell, gen.world_seed)
+
+
+static func junction_of(cell: Vector2i, world_seed: int) -> Vector2:
+	return Vector2((cell.x + 0.2 + 0.6 * _hash(cell, 1, world_seed)) * CELL, (cell.y + 0.2 + 0.6 * _hash(cell, 2, world_seed)) * CELL)
 
 
 ## Every road that passes through `rect` (world x/z), as points [x, road height, z].
@@ -284,7 +290,7 @@ func _bend(a: Vector2, b: Vector2, rng: RandomNumberGenerator, route: PackedVect
 	_bend(best, b, rng, route)
 
 
-## How hard a stretch is to drive: its length, made costlier by steep grades.
+## How hard a stretch is to drive: its length, made costlier by steep grades and by water.
 func _effort(p: Vector2, q: Vector2) -> float:
 	var samples := clampi(ceili(p.distance_to(q) / 12.0), 3, 8)
 	var cost := 0.0
@@ -296,6 +302,9 @@ func _effort(p: Vector2, q: Vector2) -> float:
 		var ds := maxf(prev.distance_to(s), 0.01)
 		var grade := (h - prev_h) / ds
 		cost += ds * (1.0 + 60.0 * grade * grade)
+		var lake := gen.lakes.near(gen, s.x, s.y)
+		if lake and lake.edge(s.x, s.y) < 6.0:
+			cost += ds * (POND_COST if lake.radius < 20.0 and not lake.frozen else WATER_COST)
 		prev = s
 		prev_h = h
 	return cost
@@ -359,8 +368,27 @@ func _settle_heights(points: PackedVector3Array) -> void:
 	heights[0] = start_height
 	heights[n - 1] = end_height
 	_limit_grade(heights)
+	_keep_dry(points, heights)
 	for i in n:
 		points[i].y = heights[i]
+
+
+## Lifts a road out of any lake it runs along or through, with a ramp either side.
+func _keep_dry(points: PackedVector3Array, heights: PackedFloat32Array) -> void:
+	var n := heights.size()
+	var lifted := false
+	for i in range(1, n - 1):
+		var least := gen.lakes.road_floor(gen, points[i].x, points[i].z)
+		if heights[i] < least:
+			heights[i] = least
+			lifted = true
+	if not lifted:
+		return
+	var rise := MAX_GRADE * 0.5 * STEP
+	for i in range(1, n - 1):
+		heights[i] = maxf(heights[i], heights[i - 1] - rise)
+	for i in range(n - 2, 0, -1):
+		heights[i] = maxf(heights[i], heights[i + 1] - rise)
 
 
 ## Clamps every step to MAX_GRADE, working in from both (fixed) ends.
@@ -407,4 +435,8 @@ func _bounds(points: PackedVector3Array) -> Rect2:
 
 
 func _hash01(cell: Vector2i, salt: int) -> float:
-	return float(absi(hash(Vector4i(cell.x, cell.y, salt, gen.world_seed))) % 100000) / 100000.0
+	return _hash(cell, salt, gen.world_seed)
+
+
+static func _hash(cell: Vector2i, salt: int, world_seed: int) -> float:
+	return float(absi(hash(Vector4i(cell.x, cell.y, salt, world_seed))) % 100000) / 100000.0

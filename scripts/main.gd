@@ -58,6 +58,9 @@ func _process(_delta: float) -> void:
 		_waiting_for_ground = false
 		_travelling = false
 		_car.freeze = false
+		# Having been moved doesn't count as being on the move.
+		_car.linear_velocity = Vector3.ZERO
+		_car.angular_velocity = Vector3.ZERO
 		# Keeps fading even if the map or menu pauses the game meanwhile.
 		var fade := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
 		fade.tween_property(_cover, "color:a", 0.0, 1.2)
@@ -77,7 +80,11 @@ func _set_car_upright() -> void:
 	# Carries on if the menu pauses the game meanwhile, or that would be dark too.
 	_blink = create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
 	_blink.tween_property(_cover, "color:a", 1.0, 0.3)
-	_blink.tween_callback(_car.set_upright)
+	_blink.tween_callback(func() -> void:
+		var before := _car.global_position
+		_car.set_upright()
+		if before.distance_to(_car.global_position) > 6.0: # back on the shore of a lake
+			_camera.snap())
 	_blink.tween_interval(0.4)
 	_blink.tween_property(_cover, "color:a", 0.0, 0.6)
 

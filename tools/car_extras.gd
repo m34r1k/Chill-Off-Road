@@ -10,7 +10,7 @@ const RACK_Y := ROOF_Y + 0.0925    ## Top of the rack's cross bars, where the lo
 
 func build_rack(load_kind := "") -> ArrayMesh:
 	var b := MeshBuilder.new()
-	if rear_glass_z < 1.3:
+	if bed != Vector2.ZERO:
 		_bed_rack(b, load_kind)
 		return b.commit(materials, 0.3)
 	for side in [1.0, -1.0]:
@@ -34,41 +34,46 @@ func build_rack(load_kind := "") -> ArrayMesh:
 func _bed_rack(b: MeshBuilder, load_kind: String) -> void:
 	var above := MeshBuilder.new()
 	if load_kind in ["", "lights"]:
-		for z in [1.0, 1.15]:
+		var hoop := bed.x + 0.095
+		for z in [hoop, hoop + 0.15]:
 			_tube(b, "trim", [Vector3(-0.755, 0.42, z), Vector3(-0.69, 0.88, z), Vector3(-0.655, 0.99, z), Vector3(-0.56, 1.045, z),
 					Vector3(0.56, 1.045, z), Vector3(0.655, 0.99, z), Vector3(0.69, 0.88, z), Vector3(0.755, 0.42, z)], 0.029, 8)
 		for side in [1.0, -1.0]:
 			# Plates that tie the two hoops together, and a leg back to the side of the bed.
-			for at in [Vector3(0.737, 0.55, 1.075), Vector3(0.711, 0.73, 1.075)]:
+			for at in [Vector3(0.737, 0.55, hoop + 0.075), Vector3(0.711, 0.73, hoop + 0.075)]:
 				_chamfer_box(b, "trim", _mx(at, side), Vector3(0.02, 0.07, 0.15), 0.006, Basis(Vector3.BACK, 0.14 * side))
-			_tube(b, "trim", [_mx(Vector3(0.692, 0.87, 1.16), side), _mx(Vector3(0.712, 0.72, 1.38), side), _mx(Vector3(0.757, 0.42, 1.76), side)], 0.025, 8)
-			for foot in [[1.075, 0.27], [1.76, 0.13]]:
+			_tube(b, "trim", [_mx(Vector3(0.692, 0.87, hoop + 0.16), side), _mx(Vector3(0.712, 0.72, hoop + 0.38), side), _mx(Vector3(0.757, 0.42, hoop + 0.76), side)], 0.025, 8)
+			for foot in [[hoop + 0.075, 0.27], [hoop + 0.76, 0.13]]:
 				_chamfer_box(b, "trim", _mx(Vector3(0.762, 0.424, foot[0]), side), Vector3(0.085, 0.018, foot[1]), 0.005)
 				for dz in [-0.35, 0.35]:
 					_tube(b, "metal", [_mx(Vector3(0.79, 0.43, foot[0] + foot[1] * dz), side), _mx(Vector3(0.79, 0.44, foot[0] + foot[1] * dz), side)], 0.009, 6)
 		for x in [-0.3, 0.3]:
-			_chamfer_box(b, "trim", Vector3(x, 1.045, 1.075), Vector3(0.05, 0.022, 0.15), 0.006)
-		_tube(b, "trim", [Vector3(-0.728, 0.6, 1.15), Vector3(0.728, 0.6, 1.15)], 0.02, 8)
+			_chamfer_box(b, "trim", Vector3(x, 1.045, hoop + 0.075), Vector3(0.05, 0.022, 0.15), 0.006)
+		_tube(b, "trim", [Vector3(-0.728, 0.6, hoop + 0.15), Vector3(0.728, 0.6, hoop + 0.15)], 0.02, 8)
 		if load_kind == "lights":
 			_light_bar(above)
-			above.shift(Vector3(0.0, 0.025, 1.065))
+			above.shift(Vector3(0.0, 0.025, hoop + 0.065))
 			b.add(above)
 		return
 	const TOP := 0.78
+	# On a short bed the posts stand closer together, and the top sticks out past them.
+	var mid := (bed.x + bed.y) * 0.5 + 0.0225
+	var post := minf((bed.y - bed.x) * 0.5 - 0.0725, 0.72)
+	var reach := maxf(post, 0.68)
 	for side in [1.0, -1.0]:
-		_chamfer_box(b, "trim", Vector3(0.58 * side, TOP - 0.0175, 1.72), Vector3(0.04, 0.035, 1.56), 0.006)
-		_tube(b, "trim", [Vector3(0.69 * side, 0.6, 0.98), Vector3(0.69 * side, 0.6, 2.46)], 0.016, 8)
-		for z in [1.0, 1.72, 2.44]:
+		_chamfer_box(b, "trim", Vector3(0.58 * side, TOP - 0.0175, mid), Vector3(0.04, 0.035, reach * 2.0 + 0.12), 0.006)
+		_tube(b, "trim", [Vector3(0.69 * side, 0.6, mid - post - 0.02), Vector3(0.69 * side, 0.6, mid + post + 0.02)], 0.016, 8)
+		for z in [mid - post, mid, mid + post]:
 			_tube(b, "trim", [Vector3(0.757 * side, 0.42, z), Vector3(0.69 * side, 0.6, z), Vector3(0.6 * side, 0.755, z)], 0.022, 8)
 			_chamfer_box(b, "trim", Vector3(0.762 * side, 0.424, z), Vector3(0.085, 0.018, 0.13), 0.005)
-	for z in [1.0, 1.36, 1.72, 2.08, 2.44]:
-		_box(b, "trim", Vector3(0.0, TOP - 0.0125, z), Vector3(1.16, 0.025, 0.05))
+	for i in 5:
+		_box(b, "trim", Vector3(0.0, TOP - 0.0125, mid + reach * (i - 2) * 0.5), Vector3(1.16, 0.025, 0.05))
 	if load_kind == "gear":
 		_gear(above)
-		above.shift(Vector3(0.0, TOP - RACK_Y, 0.97))
+		above.shift(Vector3(0.0, TOP - RACK_Y, mid - 0.75))
 	else:
 		_tent(above)
-		above.shift(Vector3(0.0, TOP - RACK_Y, 0.95))
+		above.shift(Vector3(0.0, TOP - RACK_Y, mid - 0.77))
 	b.add(above)
 
 
@@ -339,6 +344,8 @@ func build_exhaust(kind: String) -> ArrayMesh:
 	var tail := tail_z - 1.935
 	_tube(b, "metal", [Vector3(-0.33, -0.37, 0.92), Vector3(-0.35, -0.366, 1.08 + axle), Vector3(-0.385, -0.335, 1.24 + axle), Vector3(-0.4, -0.332, 1.48 + axle), Vector3(-0.42, -0.372, 1.68 + axle), Vector3(-0.43, -0.372, 1.9 + tail)], thick, 8)
 	_hanger(b, Vector3(-0.425, -0.372, 1.72 + tail), -0.3)
+	if axle > 0.5:
+		_hanger(b, Vector3(-0.34, -0.368, 1.46), -0.3)
 	if kind == "standard":
 		_tube(b, "trim", [Vector3(-0.43, -0.372, 1.86 + tail), Vector3(-0.43, -0.375, 1.97 + tail)], 0.032, 8)
 	else:
@@ -482,7 +489,7 @@ func _hood_stripes(b: MeshBuilder, hood: bool) -> void:
 				continue
 			_wrap(b, band[0], "Body", "roof", Vector3.UP, [Vector2(x0, -3.0), Vector2(x1, -3.0), Vector2(x1, 3.0), Vector2(x0, 3.0)], 0.0, 0.8)
 			# Down the tailgate, above the bumper, unless there's a name across it.
-			if band[0] == "decal" and rear_glass_z > 1.3:
+			if band[0] == "decal" and bed == Vector2.ZERO:
 				_wrap(b, band[0], "Body", "paint", Vector3.BACK, [Vector2(x0, -0.06), Vector2(x1, -0.06), Vector2(x1, BELT - 0.006), Vector2(x0, BELT - 0.006)])
 
 

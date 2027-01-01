@@ -92,6 +92,7 @@ var throttle := 0.0             ## What the engine really gets: cut while shifti
 var effort := 0.0               ## How hard it's working, 0..1 (for the sound).
 var boost := 0.0                ## Turbo pressure, 0..1.
 var power := 1.0                ## 1 = healthy, 0 = dead.
+var flooded := false            ## Its air intake is under water. See Wading.
 var roughness := 0.0            ## 0 = runs smoothly, 1 = misses beats all the time.
 var limp := false               ## Overheated: it protects itself until it has cooled down.
 var wear := 0.0                 ## Of the gearbox: shifts slowly, slips, and loses its top gears.
@@ -221,7 +222,7 @@ func _crank(delta: float) -> void:
 	cranking -= delta
 	if cranking <= 0.0:
 		cranking = 0.0
-		running = power > 0.0
+		running = power > 0.0 and not flooded
 		_flare = 0.22 if running else 0.0
 		started.emit(running)
 
