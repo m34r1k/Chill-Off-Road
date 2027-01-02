@@ -16,12 +16,16 @@ uniform vec3 bare : source_color = vec3(0.5);       // ...and a deep one.
 uniform float metal = 0.75;                         // How much like metal that is.
 uniform float scratchable = 1.0;                    // Glass and lamps break instead.
 uniform vec3 dust_color : source_color = vec3(0.45, 0.35, 0.25);
+uniform float cover = 0.86;                         // How much of a part the thickest dust hides.
 uniform vec3 mud_color : source_color = vec3(0.2, 0.13, 0.08);
 uniform sampler2D mud_kinds : filter_linear_mipmap, repeat_enable;
 uniform float dry = 0.0;                            // 0: fresh and wet, 1: dried out.
 uniform vec2 luck = vec2(0.0);                      // Different every time the car gets dirty.
-instance uniform vec2 all_over = vec2(-1.0);        // For a part that turns: its own dust and mud...
-instance uniform float blur = 0.0;                  // ...and how much of a blur it is (see tire.gdshader).
+// Not every part is in the picture. This is a part's own dust and mud: for the rims, which turn,
+// and none for what's in the cabin. -1: as the picture says. -2: like the underside.
+instance uniform vec2 all_over = vec2(-1.0);
+instance uniform float blur = 0.0;                  // How much of a blur a turning part is (see tire.gdshader).
+uniform vec2 belly = vec2(0.0);                     // Dust and mud on the underside.
 uniform vec2 cabin = vec2(-0.6, 1.3);               // From and to, along the car.
 uniform float back = 1.87;                          // Behind this it's open: the bed of a pickup.
 uniform float see_through = 1.0;                    // Dirty windows, from the seats: 1 in Chill mode, 0 in Real.
@@ -145,11 +149,19 @@ void fragment() {
 				dirt = look(along + vec2(0.0, side), vec2(0.0, side), vec2(1024.0, side + 342.0), ax, ay).gb;
 			} else if (spot.y > 0.25 || spot.z > back || spot.z < -1.75) {
 				dirt = look(above + vec2(0.0, 684.0), vec2(0.0, 684.0), vec2(1024.0, 1026.0), bx, by).gb;
+			} else {
+				dirt = belly;                  // the insides of the wheel arches
 			}
+		} else if (spot.y < 0.05) {
+			dirt = belly;
 		}
 	}
+	// Whatever faces the ground.
+	dirt = mix(dirt, belly, smoothstep(0.25, 0.6, -n.y) * step(spot.y, 0.3));
 	if (all_over.x >= 0.0) {
 		dirt = all_over;
+	} else if (all_over.x < -1.5) {
+		dirt = belly;
 	}
 #ifdef PANE
 	if (n.z < -0.5) {
@@ -167,7 +179,7 @@ void fragment() {
 
 	// Dust: a film, thicker in some places, that never quite hides the paint.
 	float film = clamp(dirt.x * (0.75 + 0.5 * noise(spot * 7.0 + luck.xyx)) * (0.85 + 0.3 * grain), 0.0, 1.0);
-	float dust = smoothstep(0.0, 1.0, film) * 0.86;
+	float dust = smoothstep(0.0, 1.0, film) * cover;
 
 	// Mud covers what sticks out above 1 - thick.
 	float thick = pow(clamp(dirt.y, 0.0, 1.0), 0.75); // a little goes a long way
@@ -197,7 +209,7 @@ void fragment() {
 	SPECULAR = mix(0.3, mix(0.28, 0.15, dry), mud);
 	ALPHA = alpha;
 #ifdef PANE
-	if (!FRONT_FACING) {
+	if (INSIDE) {
 		float patchy = 0.6 + 0.5 * noise(spot * 11.0 + luck.yxy) + 0.12 * noise(spot.zxy * 29.0) + 0.16 * (grain - 0.5);
 		float film_inside = clamp(under_it * patchy * (n.z < -0.5 ? 0.8 : 0.68), 0.0, 0.85);
 		// What can't be seen through from outside can't be from the seats either. The cabin is dark
@@ -205,8 +217,8 @@ void fragment() {
 		float same = 1.0 - pow(1.0 - under_it, 1.0 + 1.9 * under_it);
 		ALPHA = mix(mix(same, film_inside, see_through), 0.96, mud);
 		ALBEDO = color * mix(mix(0.6, 0.72, see_through), 0.5, mud);
-		NORMAL = -NORMAL;
 		SPECULAR = 0.0;
+		NORMAL = -NORMAL; // the sun lights it from outside
 	}
 #endif
 
@@ -218,7 +230,11 @@ void fragment() {
 	}
 
 	// It stands off the panel: lit from one side, shaded on the other.
-	if (mud > 0.0 && FRONT_FACING) {
+#ifdef PANE
+	if (mud > 0.0 && !INSIDE) {
+#else
+	if (mud > 0.0) {
+#endif
 		vec3 dx = dFdx(VERTEX);
 		vec3 dy = dFdy(VERTEX);
 		vec3 r1 = cross(dy, NORMAL);

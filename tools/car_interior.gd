@@ -18,7 +18,12 @@ var _rear: float: ## Where the cabin ends.
 func build_lining() -> Dictionary:
 	var b := MeshBuilder.new()
 	# Floor with a tunnel down the middle, and the toe boards.
-	b.quad("carpet", Vector3(-WALL, FLOOR, FRONT), Vector3(WALL, FLOOR, FRONT), Vector3(WALL, FLOOR, _rear), Vector3(-WALL, FLOOR, _rear), Vector3.UP)
+	# In a wagon the floor goes on between the rear wheel arches, and no further out, or it
+	# would show in the wheel wells. The same goes for the tailgate.
+	var wide := _rear if bed != Vector2.ZERO else 0.8
+	b.quad("carpet", Vector3(-WALL, FLOOR, FRONT), Vector3(WALL, FLOOR, FRONT), Vector3(WALL, FLOOR, wide), Vector3(-WALL, FLOOR, wide), Vector3.UP)
+	if wide < _rear:
+		b.quad("carpet", Vector3(-0.535, FLOOR, wide), Vector3(0.535, FLOOR, wide), Vector3(0.535, FLOOR, _rear), Vector3(-0.535, FLOOR, _rear), Vector3.UP)
 	var tunnel := []
 	for z in [FRONT, minf(0.8, _rear)]:
 		tunnel.append([Vector3(-0.15, FLOOR, z), Vector3(-0.1, -0.13, z), Vector3(0.1, -0.13, z), Vector3(0.15, FLOOR, z)])
@@ -27,12 +32,19 @@ func build_lining() -> Dictionary:
 	b.quad("plastic", Vector3(-WALL, 0.0, FRONT), Vector3(WALL, 0.0, FRONT), Vector3(WALL, CABIN_BASE, FRONT + 0.06), Vector3(-WALL, CABIN_BASE, FRONT + 0.06), Vector3.BACK)
 	# Rear wheel arches, and the tailgate.
 	for side in [1.0, -1.0] if bed == Vector2.ZERO else []:
+		# Only what's seen from the cabin: the other sides would cover the wheel wells.
 		var arch := []
 		for z in [0.8, 0.9, _rear]:
 			var h := 0.085 if z > 0.85 else -0.1
 			arch.append([Vector3(0.84 * side, FLOOR, z), Vector3(0.84 * side, h, z), Vector3(0.58 * side, h, z), Vector3(0.535 * side, h - 0.04, z), Vector3(0.535 * side, FLOOR, z)])
-		_loft(b, "carpet", arch)
-	b.quad("plastic", Vector3(-WALL, FLOOR, _rear), Vector3(WALL, FLOOR, _rear), Vector3(WALL, CABIN_BASE, _rear), Vector3(-WALL, CABIN_BASE, _rear), Vector3.FORWARD)
+		for i in 2:
+			for k in range(1, 4):
+				b.quad("carpet", arch[i][k], arch[i][k + 1], arch[i + 1][k + 1], arch[i + 1][k], Vector3(-side, 1.0 if k < 3 else 0.0, 0.0))
+		b.fan("carpet", arch[0], Vector3.FORWARD)
+	var sill := 0.08 if wide < _rear else FLOOR
+	b.quad("plastic", Vector3(-WALL, sill, _rear), Vector3(WALL, sill, _rear), Vector3(WALL, CABIN_BASE, _rear), Vector3(-WALL, CABIN_BASE, _rear), Vector3.FORWARD)
+	if wide < _rear:
+		b.quad("plastic", Vector3(-0.55, FLOOR, _rear), Vector3(0.55, FLOOR, _rear), Vector3(0.55, sill, _rear), Vector3(-0.55, sill, _rear), Vector3.FORWARD)
 	_chamfer_box(b, "plastic", Vector3(0.0, 0.1, _rear - 0.012), Vector3(1.1, 0.38, 0.03), 0.012)
 	for side in [1.0, -1.0]:
 		# Walls up to the windows, and a ledge where the cabin narrows.
@@ -105,7 +117,8 @@ func _door_card(b: MeshBuilder, side: float) -> void:
 
 
 func _rear_card(b: MeshBuilder, side: float) -> void:
-	_chamfer_box(b, "plastic", Vector3(0.79 * side, 0.18, 0.92), Vector3(0.05, 0.34, 0.76), 0.014)
+	var low := 0.07 if bed == Vector2.ZERO else 0.01 # over the wheel
+	_chamfer_box(b, "plastic", Vector3(0.79 * side, (0.35 + low) * 0.5, 0.92), Vector3(0.05, 0.35 - low, 0.76), 0.014)
 	_chamfer_box(b, "seat", Vector3(0.768 * side, 0.215, 0.92), Vector3(0.03, 0.12, 0.68), 0.01)
 	_box(b, "inlay", Vector3(0.765 * side, 0.305, 0.92), Vector3(0.018, 0.03, 0.72))
 	_chamfer_box(b, "seat_side", Vector3(0.74 * side, 0.125, 0.96), Vector3(0.075, 0.045, 0.32), 0.014)

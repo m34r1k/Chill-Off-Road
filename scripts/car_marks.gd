@@ -32,7 +32,11 @@ const SCRATCHED := ["paint", "roof", "decal", "decal_soft", "trim", "trim_on"]
 const PLASTIC := ["trim", "trim_on"]
 ## These only get dirty.
 const DIRTY := ["glass", "lamp", "tail", "metal_on", "metal", "plate", "label", "orange", "red",
-		"case", "boards", "canvas", "cloth", "jerry"]
+		"case", "boards", "canvas", "cloth", "jerry", "cast", "iron", "spring", "tank",
+		"engine_blue", "engine_green", "wood", "wrap", "cabin_lamp"] # the luggage
+## What a part's "all_over" says if it doesn't have dust and mud of its own (see car_wear.gdshaderinc).
+const PICTURED := Vector2(-1.0, -1.0)
+const UNDERNEATH := Vector2(-2.0, -2.0)
 
 var _car: Car
 var _picture: SubViewport
@@ -43,7 +47,9 @@ var _blobs: Array = []         # [Rect2, color].
 var _sheets: Array = []        # [corners, colors].
 var _wipes: Array = []         # The same, for what's wiped off.
 var _layers := {}              # StandardMaterial3D -> its ShaderMaterial.
+var _pane_inside: ShaderMaterial  # The glass's dirt from behind, under the one from the front.
 var _glass: ShaderMaterial
+var _from_seats := false       # Is that where the camera is?
 var _cracks: Array[Vector4] = []
 var _scratched := false
 var _dirty := false
@@ -73,11 +79,16 @@ func _ready() -> void:
 	for file: String in SCRATCHED + DIRTY:
 		var layer := ShaderMaterial.new()
 		layer.shader = preload("res://shaders/pane_wear.gdshader") if file == "glass" else preload("res://shaders/car_wear.gdshader")
-		layer.render_priority = -1 # soot goes on top (see CarBurn)
+		layer.render_priority = DrawOrder.CAR_DIRT # soot goes on top (see CarBurn)
 		layer.set_shader_parameter("marks", _picture.get_texture())
 		layer.set_shader_parameter("mud_kinds", preload("res://textures/mud.png"))
 		layer.set_shader_parameter("scratchable", 1.0 if file in SCRATCHED else 0.0)
+		if file == "label":
+			layer.set_shader_parameter("cover", 0.97) # so white that it would shine through
 		_layers[load("res://models/materials/%s.tres" % file)] = layer
+		if file == "glass":
+			_pane_inside = layer.duplicate()
+			_pane_inside.shader = preload("res://shaders/pane_inside.gdshader")
 	_glass = crack_layer()
 	set_process(false)
 	add_to_group("settings")
@@ -113,6 +124,8 @@ func apply_settings() -> void:
 		layer.set_shader_parameter("cabin", specs.cabin)
 		layer.set_shader_parameter("see_through", 1.0 if Settings.chill() else 0.0)
 		layer.set_shader_parameter("back", 1.87 if specs.cargo == Vector3.ZERO else specs.cabin.y)
+	for property in ["cabin", "see_through", "back"]:
+		_pane_inside.set_shader_parameter(property, _layers[CarStyle.glass_material].get_shader_parameter(property))
 
 
 ## Is there damage to see? Dirt isn't any.
@@ -153,14 +166,28 @@ func _show_layers() -> void:
 		var layer: ShaderMaterial = _layers[material]
 		var cracks: Material = _glass if material == CarStyle.glass_material and not _cracks.is_empty() else null
 		layer.next_pass = cracks
+		if material == CarStyle.glass_material:
+			_pane_inside.next_pass = layer
+			layer = _pane_inside
 		material.next_pass = layer if _dirty or (_scratched and material.resource_path.get_file().get_basename() in SCRATCHED) else cracks
+	_sort_windows()
+
+
+## Dirty windows hide what's behind them, whether that's the road or a cloud of dust.
+func _sort_windows() -> void:
+	var first := DrawOrder.WINDOWS_FROM_SEATS if _from_seats else DrawOrder.WINDOWS
+	_pane_inside.render_priority = first
+	_layers[CarStyle.glass_material].render_priority = first + 1
+	CarStyle.glass_material.render_priority = first + 2 if _dirty else 0
+	_glass.render_priority = first + 3 if _dirty else 2
+	CarStyle.glass_material.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_ALWAYS if _dirty else BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
 
 
 # --- Dirt ---------------------------------------------------------------------------------
 
 ## The same for every layer: what the dust and the mud look like.
 func set_dirt(property: String, value: Variant) -> void:
-	for layer: ShaderMaterial in _layers.values():
+	for layer: ShaderMaterial in _layers.values() + [_pane_inside]:
 		layer.set_shader_parameter(property, value)
 
 
@@ -339,10 +366,15 @@ func _process(_delta: float) -> void:
 		_canvas.queue_redraw()
 		_eraser.queue_redraw()
 		_picture.render_target_update_mode = SubViewport.UPDATE_ONCE
+	var seated := (_car.get_node("Interior") as CarInterior).inside > 0.5
+	if seated != _from_seats:
+		_from_seats = seated
+		_sort_windows()
 	# As near to the camera as whatever it lies on (see CarDents).
 	for material: StandardMaterial3D in _layers:
 		_layers[material].set_shader_parameter("closer", material.z_clip_scale)
-	_glass.set_shader_parameter("closer", CarStyle.glass_material.z_clip_scale)
+	for layer in [_glass, _pane_inside]:
+		layer.set_shader_parameter("closer", CarStyle.glass_material.z_clip_scale)
 
 
 func _draw_marks() -> void:

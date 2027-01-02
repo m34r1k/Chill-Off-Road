@@ -60,6 +60,7 @@ func _ready() -> void:
 	_simple = _mesh(self, null)
 	_dents.wear(_simple, preload("res://models/engine/simple.res"))
 	_simple.visible = false
+	_simple.set_instance_shader_parameter("all_over", CarMarks.UNDERNEATH)
 	# A work lamp, so the engine isn't lost in the hood's shadow.
 	_light = OmniLight3D.new()
 	_light.position = Vector3(0.1, 0.95, -1.75)
@@ -239,5 +240,7 @@ func _run_engine(delta: float) -> void:
 func _mesh(parent: Node, mesh: Mesh) -> MeshInstance3D:
 	var part := MeshInstance3D.new()
 	part.mesh = mesh
+	if parent == _detail:
+		part.set_instance_shader_parameter("all_over", Vector2.ZERO) # on show, so it's clean
 	parent.add_child(part)
 	return part

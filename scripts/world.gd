@@ -69,13 +69,14 @@ func _ready() -> void:
 	_road_material = ShaderMaterial.new()
 	_road_material.shader = preload("res://shaders/road.gdshader")
 	_road_material.set_shader_parameter("mud_color", RoadNetwork.MUD_COLOR)
-	_road_material.render_priority = -1 # below the water of a ford
+	_road_material.render_priority = DrawOrder.ROAD # below the water of a ford
 	var grain := _make_grain()
 	for material: ShaderMaterial in [_ground_material, _road_material]:
 		material.set_shader_parameter("grain", grain)
 		material.set_shader_parameter("chunk", chunk_size)
 	_water_material = ShaderMaterial.new()
 	_water_material.shader = preload("res://shaders/water.gdshader")
+	_water_material.render_priority = DrawOrder.WATER
 	_ice_material = ShaderMaterial.new()
 	_ice_material.shader = preload("res://shaders/ice.gdshader")
 	_target = get_node(target_path)

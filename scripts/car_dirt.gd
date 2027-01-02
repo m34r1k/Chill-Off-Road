@@ -29,6 +29,9 @@ const DRIES := 75.0             ## Seconds for mud to dry.
 const RAIN_RINSES := 0.012      ## Share of it per second.
 const WATER_RINSES := Vector2(1.3, 0.55)    ## The same for dust and mud under water, standing still...
 const SPLASHES := 0.3           ## ...and how high above the water line that reaches, going fast (m).
+const BELLY := -0.3             ## How high the underside is, in the car's space (m).
+const SPARE_DUST := 0.35        ## The spare only gets what settles on it or is thrown that far.
+const SPARE_MUD := 0.42
 const LUMPS := 7                ## Lumps of mud round each wheel arch.
 const MOST_LOOSE := 18          ## Lumps lying about at once.
 const LIES_FOR := 9.0           ## Seconds.
@@ -44,6 +47,8 @@ var _marks: CarMarks
 var _dusty := 0.0               # Roughly how much dust there is, 0..1.
 var _muddy := 0.0               # And mud, anywhere.
 var _on_wheels := Vector2.ZERO  # Dust and mud on the tires and rims.
+var _belly := Vector2.ZERO      # And on the underside, axles and all.
+var _on_spare := Vector2.ZERO
 var _dry := 0.0
 var _mud_color := Color(0.2, 0.13, 0.08)
 var _dust_color := Color(0.45, 0.35, 0.25)
@@ -81,7 +86,7 @@ func _ready() -> void:
 		_lumps.append(row)
 	_rim_layer = ShaderMaterial.new()
 	_rim_layer.shader = preload("res://shaders/car_wear.gdshader")
-	_rim_layer.render_priority = -1
+	_rim_layer.render_priority = DrawOrder.CAR_DIRT
 	_rim_layer.set_shader_parameter("scratchable", 0.0)
 	_rim_layer.set_shader_parameter("mud_kinds", preload("res://textures/mud.png"))
 	add_to_group("settings")
@@ -96,7 +101,7 @@ func apply_settings() -> void:
 
 
 func is_dirty() -> bool:
-	return _dusty > 0.01 or _muddy > 0.01 or _on_wheels.length() > 0.01 or _marks.is_dirty()
+	return _dusty > 0.01 or _muddy > 0.01 or _on_wheels.length() > 0.01 or _belly.length() > 0.01 or _on_spare.length() > 0.01 or _marks.is_dirty()
 
 
 ## All clean.
@@ -105,6 +110,8 @@ func wash() -> void:
 	_muddy = 0.0
 	_dust_due = 0.0
 	_on_wheels = Vector2.ZERO
+	_belly = Vector2.ZERO
+	_on_spare = Vector2.ZERO
 	_packed = [0.0, 0.0, 0.0, 0.0]
 	_marks.wash()
 	_show_lumps()
@@ -193,6 +200,9 @@ func _soil(delta: float) -> void:
 ## Dust over the whole car: more toward the back and the bottom. In sand that evens out.
 func _settle(amount: float, most: float) -> void:
 	_dusty = minf(_dusty + amount, 1.0)
+	# The wheels stir it up right there.
+	_belly.x = minf(_belly.x + amount * 1.6, maxf(_belly.x, most))
+	_on_spare.x = minf(_on_spare.x + amount * SPARE_DUST, maxf(_on_spare.x, most * SPARE_DUST))
 	var even := smoothstep(0.5, 1.0, most)
 	var specs := CarSpecs.now()
 	for sheet in _sheets:
@@ -213,7 +223,11 @@ func _fling(i: int, pace: float, plenty: float) -> void:
 	var middle := Vector3(wheel.position.x, _arch_height(wheel), wheel.position.z)
 	var amount := pace * plenty
 	_muddy = minf(_muddy + 0.01 * amount, 1.0)
+	_belly.y = minf(_belly.y + 0.006 * amount, 0.8)
 	_packed[i] = minf(_packed[i] + 0.009 * amount, 1.0)
+	if wheel.position.z > 0.0:
+		# In the bed of a pickup it's out of the way.
+		_on_spare.y = minf(_on_spare.y + 0.004 * amount, SPARE_MUD if CarSpecs.now().cargo == Vector3.ZERO else SPARE_MUD * 0.7)
 	# Round the arch, thickest behind and over the top of the wheel.
 	for n in _times(2.6 * amount + 0.5):
 		var turn := randf_range(-0.15, 1.05) * PI
@@ -285,6 +299,10 @@ func _rinse(delta: float) -> void:
 		_dry = move_toward(_dry, 0.0, delta)
 		_dusty = maxf(_dusty - _dusty * covered * rate.x, 0.0)
 		_muddy = maxf(_muddy - _muddy * covered * rate.y, 0.0)
+	if level > (frame * Vector3(0.0, BELLY, 0.0)).y:
+		_belly = (_belly - rate).max(Vector2.ZERO)
+	if level > (frame * (_car.get_node("SpareWheel") as Node3D).position).y:
+		_on_spare = (_on_spare - rate).max(Vector2.ZERO)
 	for i in _car.wheels.size():
 		var wheel := _car.wheels[i]
 		var over := level - (frame * Vector3(wheel.position.x, _arch_height(wheel), wheel.position.z)).y
@@ -307,6 +325,7 @@ func _rinse_all(share: float) -> void:
 	_dusty = maxf(_dusty - share, 0.0)
 	_muddy = maxf(_muddy - share * 0.6, 0.0)
 	_on_wheels = (_on_wheels - Vector2(share, share * 0.6)).max(Vector2.ZERO)
+	_on_spare = (_on_spare - Vector2(share, share * 0.6)).max(Vector2.ZERO)
 
 
 ## The part of a flat piece that's below `level`.
@@ -337,14 +356,16 @@ func _show() -> void:
 	_marks.set_dirt("dry", _dry)
 	_marks.set_dirt("mud_color", _mud_color)
 	_marks.set_dirt("dust_color", _dust_color)
+	_marks.set_dirt("belly", _belly)
 	_rim_layer.set_shader_parameter("dry", _dry)
 	_rim_layer.set_shader_parameter("mud_color", _mud_color)
 	_rim_layer.set_shader_parameter("dust_color", _dust_color)
 	var on_rims := Vector2(_on_wheels.x, _on_wheels.y * 0.75)
 	for wheel in _car.wheels:
 		wheel.soil_rim(on_rims)
-	(_car.get_node("SpareWheel/Rim") as MeshInstance3D).set_instance_shader_parameter("all_over", on_rims)
-	CarStyle.rim_material.next_pass = _rim_layer if _on_wheels.length() > 0.01 else null
+	(_car.get_node("SpareWheel/Rim") as MeshInstance3D).set_instance_shader_parameter("all_over", Vector2(_on_spare.x, _on_spare.y * 0.5))
+	(_car.get_node("SpareWheel/Tire") as MeshInstance3D).set_instance_shader_parameter("stored", _on_spare)
+	CarStyle.rim_material.next_pass = _rim_layer if _on_wheels.length() > 0.01 or _on_spare.length() > 0.01 else null
 	var wet_color := _mud_color.darkened(0.3)
 	var dry_color := _mud_color.lerp(Color(0.5, 0.45, 0.4), 0.25).lightened(0.12)
 	var mud := wet_color.lerp(dry_color, _dry)

@@ -18,6 +18,8 @@ instance uniform vec4 contact = vec4(0.0, -1.0, 0.0, 0.0);
 // How much of a blur it is, turning this fast, 0..1. Only shows on a dirty tire: pale blocks
 // with dark gaps between them would flicker.
 instance uniform float blur = 0.0;
+// The spare has dust (x) and mud (y) of its own. -1: as much as the tires that are driven on.
+instance uniform vec2 stored = vec2(-1.0);
 
 varying vec3 spot;
 
@@ -55,12 +57,14 @@ void vertex() {
 
 void fragment() {
 	ALBEDO = albedo;
-	if (mud.a + dust.a > 0.01) {
+	float dusty = stored.x < 0.0 ? dust.a : stored.x;
+	float muddy = stored.x < 0.0 ? mud.a : stored.y;
+	if (muddy + dusty > 0.01) {
 		float lumps = mix(noise(spot * 13.0) * 0.6 + noise(spot * 41.0) * 0.4, 0.5, blur);
-		ALBEDO = mix(ALBEDO, dust.rgb, dust.a * (0.45 + 0.4 * lumps));
-		ALBEDO = mix(ALBEDO, mud.rgb * (0.75 + 0.5 * lumps), smoothstep(0.0, 0.14, lumps - 0.95 + mud.a));
+		ALBEDO = mix(ALBEDO, dust.rgb, dusty * (0.45 + 0.4 * lumps));
+		ALBEDO = mix(ALBEDO, mud.rgb * (0.75 + 0.5 * lumps), smoothstep(0.0, 0.14, lumps - 0.95 + muddy));
 	}
-	float smear = blur * smoothstep(0.0, 0.3, mud.a + dust.a) * 0.75;
+	float smear = blur * smoothstep(0.0, 0.3, muddy + dusty) * 0.75;
 	if (smear > 0.0) {
 		// Shaded like a smooth tire: round where the tread is, flat on the sides.
 		float from_axle = length(spot.yz);

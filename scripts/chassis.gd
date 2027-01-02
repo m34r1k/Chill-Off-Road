@@ -142,4 +142,5 @@ func _part(file: String, shadow := true) -> MeshInstance3D:
 	if not shadow:
 		part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(part)
+	part.set_instance_shader_parameter("all_over", CarMarks.UNDERNEATH)
 	return part

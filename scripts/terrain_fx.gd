@@ -357,7 +357,7 @@ func _build_meshes() -> void:
 	ring.size = Vector2(2.4, 2.4)
 	var ripple := soft.duplicate() as StandardMaterial3D
 	ripple.billboard_mode = BaseMaterial3D.BILLBOARD_DISABLED
-	ripple.render_priority = 1
+	ripple.render_priority = DrawOrder.RIPPLES
 	var band := Gradient.new()
 	band.offsets = PackedFloat32Array([0.0, 0.7, 0.84, 0.92, 1.0])
 	band.colors = PackedColorArray([Color(1, 1, 1, 0), Color(1, 1, 1, 0.04), Color(1, 1, 1, 0.75), Color(1, 1, 1, 0.1), Color(1, 1, 1, 0)])

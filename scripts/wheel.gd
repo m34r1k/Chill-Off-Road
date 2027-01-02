@@ -426,6 +426,7 @@ func _build_visual() -> void:
 	_hub.add_child(_visual)
 	_carrier = MeshInstance3D.new()
 	_carrier.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_carrier.set_instance_shader_parameter("all_over", CarMarks.UNDERNEATH)
 	_hub.add_child(_carrier)
 
 	# The meshes (built by tools/build_car.gd, chosen by CarStyle) are sized for

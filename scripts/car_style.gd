@@ -266,6 +266,7 @@ func _part(mesh: Mesh) -> MeshInstance3D:
 	var part := MeshInstance3D.new()
 	part.mesh = mesh
 	add_child(part)
+	part.set_instance_shader_parameter("all_over", CarMarks.UNDERNEATH)
 	return part
 
 

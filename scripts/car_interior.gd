@@ -183,6 +183,8 @@ func _ready() -> void:
 	_door_parts[2].cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_door_decal = _mesh(_door)
 	_door_decal.position = -CabinLayout.DOOR_HINGE
+	for outside in [_door_parts[0], _door_parts[2], _door_decal, _cargo]:
+		outside.set_instance_shader_parameter("all_over", CarMarks.PICTURED)
 
 	_wheel = _small(self)
 	_lever = Node3D.new()
@@ -725,6 +727,7 @@ func _lying(at: Vector3, was: Basis, reach: float) -> Transform3D:
 func _mesh(parent: Node) -> MeshInstance3D:
 	var part := MeshInstance3D.new()
 	part.layers = 1 | LAYER
+	part.set_instance_shader_parameter("all_over", Vector2.ZERO) # no dirt in here
 	parent.add_child(part)
 	return part
 
