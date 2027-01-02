@@ -9,6 +9,10 @@ extends RefCounted
 ## slow noise, each biome lives at a spot in that climate space, and a point's
 ## biome weights fall off with distance from those spots. Height, colour and
 ## plants are all mixed by those weights.
+##
+## The player chooses how much of the world each biome covers. To get there, each one
+## gets a head start (or the opposite), worked out from the climate round the middle
+## of the world (see _weigh_biomes).
 
 enum Biome { MEADOW, PINE_FOREST, AUTUMN_WOODS, DESERT, ALPINE }
 enum Prop { PINE, ROUND_TREE, AUTUMN_ORANGE, AUTUMN_RED, AUTUMN_YELLOW, BUSH, CACTUS, DRY_SHRUB, ROCK, RED_ROCK, FLOWERS, REEDS }
@@ -82,9 +86,15 @@ const PROP_SIZE := {
 const TREES := [Prop.PINE, Prop.ROUND_TREE, Prop.AUTUMN_ORANGE, Prop.AUTUMN_RED, Prop.AUTUMN_YELLOW, Prop.CACTUS]
 const ROCKS := [Prop.ROCK, Prop.RED_ROCK]
 const SCATTER_SPACING := 5.0
+## The climate is looked at in this many spots a side, out to this far (m).
+const SAMPLES := 32
+const SAMPLED := 9000.0
 
 var world_seed: int
+var shares: Array[int]           ## Percent of the land per biome.
 var lakes: Lakes
+
+var _head_start := PackedFloat64Array()   # Per biome. -INF where there's none of it.
 
 var _temperature: FastNoiseLite
 var _moisture: FastNoiseLite
@@ -101,8 +111,9 @@ var _crags: FastNoiseLite
 var _patches: FastNoiseLite
 
 
-func _init(seed_value: int) -> void:
+func _init(seed_value: int, biome_shares := WorldPlan.EVEN) -> void:
 	world_seed = seed_value
+	shares = biome_shares
 	lakes = Lakes.new(seed_value)
 	_temperature = _noise(1, 0.0005, 3)
 	_moisture = _noise(2, 0.0005, 3)
@@ -120,30 +131,97 @@ func _init(seed_value: int) -> void:
 	_crags = _noise(12, 0.011, 2)
 	_crags.fractal_type = FastNoiseLite.FRACTAL_RIDGED
 	_patches = _noise(13, 0.013, 2)
+	_weigh_biomes()
 
 
-## Temperature and moisture at a point, roughly -1..1 each.
+## Temperature and moisture at a point, mostly within -1..1 each.
 func climate(x: float, z: float) -> Vector2:
 	# Warping the lookup makes biome borders wander instead of following blobs.
 	var wx := x + _warp.get_noise_2d(x, z) * 250.0
 	var wz := z + _warp.get_noise_2d(x + 5000.0, z - 5000.0) * 250.0
-	var c := Vector2(_temperature.get_noise_2d(wx, wz), _moisture.get_noise_2d(wx, wz)) * CLIMATE_SCALE
-	return c.clamp(Vector2(-1.0, -1.0), Vector2(1.0, 1.0))
+	return Vector2(_temperature.get_noise_2d(wx, wz), _moisture.get_noise_2d(wx, wz)) * CLIMATE_SCALE
 
 
 ## How much each biome applies at a point. The weights always add up to 1.
 func biome_weights(x: float, z: float) -> PackedFloat32Array:
-	var c := climate(x, z)
+	return _weights_in(climate(x, z), _head_start)
+
+
+static func _weights_in(c: Vector2, head_start: PackedFloat64Array) -> PackedFloat32Array:
 	var weights := PackedFloat32Array()
 	weights.resize(BIOME_COUNT)
+	var most := -INF
+	for i in BIOME_COUNT:
+		most = maxf(most, head_start[i] - c.distance_squared_to(CLIMATE[i]) * BLEND_SHARPNESS)
 	var total := 0.0
 	for i in BIOME_COUNT:
-		var w := exp(-c.distance_squared_to(CLIMATE[i]) * BLEND_SHARPNESS)
+		var w := exp(head_start[i] - c.distance_squared_to(CLIMATE[i]) * BLEND_SHARPNESS - most)
 		weights[i] = w
 		total += w
 	for i in BIOME_COUNT:
 		weights[i] /= total
 	return weights
+
+
+## Finds the head start each biome needs to cover its share of the land: try, see how
+## much it covers, and give it more or less. Always works from the same start, so the
+## same seed and shares always give the same world.
+func _weigh_biomes() -> void:
+	_head_start.resize(BIOME_COUNT)
+	for i in BIOME_COUNT:
+		_head_start[i] = 0.0 if shares[i] > 0 else -INF
+	if shares.count(0) == BIOME_COUNT - 1:
+		return
+	var climates := PackedVector2Array()
+	for j in SAMPLES:
+		for i in SAMPLES:
+			climates.append(climate((i + 0.5) / SAMPLES * 2.0 * SAMPLED - SAMPLED, (j + 0.5) / SAMPLES * 2.0 * SAMPLED - SAMPLED))
+	for round in 60:
+		var covers := PackedFloat64Array()
+		covers.resize(BIOME_COUNT)
+		for c in climates:
+			var weights := _weights_in(c, _head_start)
+			for i in BIOME_COUNT:
+				covers[i] += weights[i] / climates.size()
+		var worst := 0.0
+		for i in BIOME_COUNT:
+			if shares[i] > 0:
+				var wanted := shares[i] * 0.01
+				worst = maxf(worst, absf(covers[i] - wanted))
+				_head_start[i] += 1.6 * log(wanted / maxf(covers[i], 1.0e-6))
+		if worst < 0.004:
+			break
+
+
+## Where to start from: gentle ground in the biome there's most of, near the middle
+## of the world.
+func find_spawn() -> Vector3:
+	var home := main_biome()
+	var best := Vector3.ZERO
+	var best_score := INF
+	for ring in range(0, 80):
+		for i in maxi(1, ring * 8):
+			var angle := TAU * i / maxf(1.0, ring * 8.0)
+			var x := cos(angle) * ring * 120.0
+			var z := sin(angle) * ring * 120.0
+			var weights := biome_weights(x, z)
+			if weights[home] < 0.85 or lakes.near(self, x, z):
+				continue
+			var h := height_with(x, z, weights)
+			var slope := absf(height_at(x + 4.0, z) - h) + absf(height_at(x, z + 4.0) - h)
+			if slope < 0.6:
+				return Vector3(x, h, z)
+			# Steep country: the gentlest spot will have to do.
+			if slope + ring * 0.1 < best_score:
+				best_score = slope + ring * 0.1
+				best = Vector3(x, h, z)
+		if best_score < ring * 0.1:
+			break
+	return best
+
+
+func main_biome() -> int:
+	return shares.find(shares.max())
 
 
 func dominant_biome(weights: PackedFloat32Array) -> int:
@@ -160,17 +238,17 @@ func height_at(x: float, z: float) -> float:
 
 ## Height when the biome weights are already known (saves recomputing them).
 func height_with(x: float, z: float, weights: PackedFloat32Array) -> float:
-	var h := _land(x, z, weights)
+	var h := land_with(x, z, weights)
 	var lake := lakes.near(self, x, z)
 	return h if lake == null else lakes.shaped(lake, x, z, h)
 
 
 ## Height as it would be if nowhere held any water.
 func land_at(x: float, z: float) -> float:
-	return _land(x, z, biome_weights(x, z))
+	return land_with(x, z, biome_weights(x, z))
 
 
-func _land(x: float, z: float, weights: PackedFloat32Array) -> float:
+func land_with(x: float, z: float, weights: PackedFloat32Array) -> float:
 	var h := _continent.get_noise_2d(x, z) * 10.0
 	for i in BIOME_COUNT:
 		if weights[i] > 0.002:
@@ -201,15 +279,36 @@ func snow_at(x: float, z: float, weights: PackedFloat32Array, flatness: float, h
 	return minf(alpine * 1.25, 1.0) * snow * smoothstep(0.6, 0.8, flatness)
 
 
-## Ground colour at a world position, with natural variation on top of the
-## biome colour: slow patches of drier and lusher ground, and layered rock
-## (strata) on steep desert faces and mountain cliffs.
+## Ground colour at a world position, with the layered rock on steep desert faces
+## (strata) and mountain cliffs. The land itself draws those layers in its shader.
 func ground_color_at(x: float, z: float, weights: PackedFloat32Array, flatness: float, height: float) -> Color:
-	var color := ground_color(weights, flatness, height)
+	var color := soil_color_at(x, z, weights, flatness, height)
+	var steep := 1.0 - smoothstep(0.58, 0.8, flatness)
+	if steep > 0.0:
+		# Wavy horizontal bands: the layer an altitude falls in picks its colour.
+		var layer := rock_layer(x, z, height)
+		color = color.lerp(STRATA[posmod(floori(layer / 2.3), 3)], weights[Biome.DESERT] * steep * 0.85)
+		color = color.lerp(GRANITE[posmod(floori(layer / 3.5), 2)], weights[Biome.ALPINE] * steep * 0.6)
+		color.a = 1.0
+	return color
+
+
+## The height of a point as its layer of rock sees it: layers aren't quite level.
+func rock_layer(x: float, z: float, height: float) -> float:
+	return height + _patches.get_noise_2d(x * 0.4, z * 0.4) * 2.5
+
+
+## The biome's colour with natural variation on top: slow patches of drier and lusher
+## ground, snow, and wet earth along the shores.
+func soil_color_at(x: float, z: float, weights: PackedFloat32Array, flatness: float, height: float) -> Color:
 	var snow := snow_at(x, z, weights, flatness, height)
-	if snow > 0.0:
-		color = color.lerp(SNOW, snow)
-	var patch := _patches.get_noise_2d(x, z) * (1.0 - snow)
+	return bare_soil_at(x, z, weights, flatness, height).lerp(SNOW, snow)
+
+
+## The same as if it had never snowed.
+func bare_soil_at(x: float, z: float, weights: PackedFloat32Array, flatness: float, height: float) -> Color:
+	var color := ground_color(weights, flatness, height)
+	var patch := _patches.get_noise_2d(x, z)
 	if patch > 0.0:
 		var dry := Color(0.0, 0.0, 0.0)
 		for i in BIOME_COUNT:
@@ -217,17 +316,6 @@ func ground_color_at(x: float, z: float, weights: PackedFloat32Array, flatness: 
 		color = color.lerp(dry, smoothstep(0.0, 0.6, patch) * 0.45)
 	else:
 		color = color.darkened(smoothstep(0.0, 0.6, -patch) * 0.1)
-	var steep := 1.0 - smoothstep(0.55, 0.78, flatness)
-	if steep > 0.0:
-		# Wavy horizontal bands: the layer an altitude falls in picks its colour.
-		var layer := height + _patches.get_noise_2d(x * 0.4, z * 0.4) * 2.5
-		var desert := weights[Biome.DESERT] * steep
-		if desert > 0.01:
-			var band := posmod(floori(layer / 2.3), 3)
-			color = color.lerp(STRATA[band], desert * 0.85)
-		var alpine := weights[Biome.ALPINE] * steep
-		if alpine > 0.01:
-			color = color.lerp(GRANITE[posmod(floori(layer / 3.5), 2)], alpine * 0.6)
 	var lake := lakes.near(self, x, z)
 	if lake and not lake.frozen:
 		var out := lake.edge(x, z) + patch * 1.5

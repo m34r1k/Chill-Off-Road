@@ -1,22 +1,36 @@
 class_name SettingsMenu
 extends CanvasLayer
-## The Esc / Start menu: a side panel with a tab for the sky, which car to drive, tuning it, general
+## The Esc / Start menu: a side panel with a tab for the world and its sky, which car to drive, tuning it, general
 ## settings, what's on screen, the controls, and debug numbers. Works with mouse, keyboard
 ## or controller (Q / E or LB / RB switch tabs). The world pauses behind it, but
 ## the sky and the on-screen pieces keep updating so every change shows at once.
+##
+## The main menu (StartMenu) uses the same panel with fewer tabs, for the settings and
+## for picking a car before driving off.
+
+signal leave_requested           ## Back to the main menu.
+signal finished(go: bool)        ## Done here, when opened from the main menu. `go`: drive off.
+
+enum Use { DRIVING, OPTIONS, GARAGE }
 
 @export var atmosphere_path: NodePath
 @export var hud_path: NodePath
 @export var camera_path: NodePath
 
-const TABS := ["Sky", "Cars", "Tuning", "General", "Interface", "Controls", "Debug"]
+const TABS := ["World", "Cars", "Tuning", "General", "Interface", "Controls", "Debug"]
 const TUNING_PAGES := ["Engine", "Gearbox", "Wheels", "Body", "Paint", "Interior"]
+## The tabs there are for each use.
+const TABS_FOR := [[0, 1, 2, 3, 4, 5, 6], [0, 3, 4, 5], [1, 2]]
 const PANEL_WIDTH := 600.0
 const CONTROL_WIDTH := 290.0
 const ACCENT := MapView.ACCENT
 const TEXT := Color(0.95, 0.94, 0.9)
 const MARGIN := 28.0        ## Between the panel and the edges of the screen.
 
+const STEERING_NOTES := [
+	"Steers as far as makes sense for the speed.",
+	"Two and a half turns from one end to the other, at any speed. Hold to keep turning, let go and it straightens out while the car rolls.",
+]
 const BINDINGS := [
 	["Drive, brake and reverse", "W / S", "RT / LT"],
 	["Steer", "A / D", "Left stick"],
@@ -45,6 +59,13 @@ var _scroll: ScrollContainer
 var _tab_buttons: Array[Button] = []
 var _pages: Array[VBoxContainer] = []
 var _tab := 0
+var _use := Use.DRIVING
+var _this_world: VBoxContainer       # The part of the World tab about the land.
+var _name: LineEdit
+var _said := ""                      # How saving the world went.
+var _files: FileDialog
+var _close: Button
+var _leave: Button
 var _time_label: Label
 var _time_slider: HSlider
 var _debug_grid: GridContainer
@@ -78,15 +99,21 @@ func is_open() -> bool:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if StartMenu.stage != StartMenu.Stage.DRIVING and not _panel.visible:
+		return
 	if event.is_action_pressed("menu") or (_panel.visible and event.is_action_pressed("ui_cancel")):
 		get_viewport().set_input_as_handled()
-		toggle()
+		# In the garage, Start on a controller means what it says. B goes back.
+		if _use == Use.GARAGE and event is InputEventJoypadButton and event.is_action_pressed("menu"):
+			_finish(true)
+		else:
+			_back()
 	elif _panel.visible and event.is_action_pressed("tab_next"):
 		get_viewport().set_input_as_handled()
-		_show_tab(posmod(_tab + 1, TABS.size()))
+		_step_tab(1)
 	elif _panel.visible and event.is_action_pressed("tab_previous"):
 		get_viewport().set_input_as_handled()
-		_show_tab(posmod(_tab - 1, TABS.size()))
+		_step_tab(-1)
 
 
 func _process(delta: float) -> void:
@@ -101,6 +128,38 @@ func _process(delta: float) -> void:
 	_time_label.text = Settings.clock_text(_atmosphere.time_of_day)
 	if TABS[_tab] == "Debug":
 		_update_debug()
+
+
+func _step_tab(by: int) -> void:
+	var tabs: Array = TABS_FOR[_use]
+	_show_tab(tabs[posmod(tabs.find(_tab) + by, tabs.size())])
+
+
+## Opens the panel from the main menu, which has the game paused already.
+func open_for(use: Use) -> void:
+	_use = use
+	layer = StartMenu.LAYER
+	_panel.visible = true
+	_sync()
+	_show_tab(TABS.find("General" if use == Use.OPTIONS else "Cars"))
+
+
+func _back() -> void:
+	if _use == Use.DRIVING:
+		toggle()
+	else:
+		_finish(false)
+
+
+func _finish(go: bool) -> void:
+	_panel.visible = false
+	if _use == Use.GARAGE:
+		_show_car(false)
+	_hud.visible = go
+	_save()
+	_use = Use.DRIVING
+	layer = 10
+	finished.emit(go)
 
 
 func toggle() -> void:
@@ -119,6 +178,16 @@ func toggle() -> void:
 func _save() -> void:
 	_atmosphere.save_settings()
 	Settings.save()
+	_drive().remember()
+
+
+## The scene this is all in.
+func _drive() -> Node:
+	return get_parent()
+
+
+func _plan() -> WorldPlan:
+	return WorldPlan.current
 
 
 func _sync() -> void:
@@ -126,6 +195,17 @@ func _sync() -> void:
 		refresh.call()
 	apply_settings()
 	_quit.text = "Quit game"
+	_said = ""
+	for i in _tab_buttons.size():
+		_tab_buttons[i].visible = i in TABS_FOR[_use]
+	_tab_buttons[0].text = TABS[0] if _use == Use.DRIVING else "Sky"
+	_this_world.visible = _use == Use.DRIVING
+	_close.text = ["Back to driving", "Back", "Drive"][_use]
+	_leave.text = "Main menu" if _use == Use.DRIVING else "Back"
+	_leave.visible = _use != Use.OPTIONS
+	_quit.visible = _use == Use.DRIVING
+	_name.text = _plan().name if _plan().name else _plan().describe()
+	_note_world()
 
 
 func _show_tab(index: int) -> void:
@@ -150,6 +230,10 @@ func _show_tab(index: int) -> void:
 ## panel and the rest of the screen is cleared. For the engine, the hood opens; for
 ## the interior, the driver's door, unless the player is already sitting inside.
 func _show_car(on: bool) -> void:
+	if _use == Use.OPTIONS:
+		# The main menu looks after the camera. This only shows what's being arranged.
+		_hud.visible = TABS[_tab] == "Interface"
+		return
 	var page: String = TUNING_PAGES[_tuning_page] if on and TABS[_tab] == "Tuning" else ""
 	var engine := page == "Engine"
 	(_damage().get_car().get_node("EngineBay") as EngineBay).show_engine(engine)
@@ -218,7 +302,7 @@ func _update_debug() -> void:
 
 func _build() -> void:
 	_panel = PanelContainer.new()
-	_panel.theme = _make_theme()
+	_panel.theme = make_theme()
 	add_child(_panel)
 	_panel.set_anchors_preset(Control.PRESET_LEFT_WIDE)
 	_panel.offset_left = MARGIN
@@ -261,6 +345,7 @@ func _build() -> void:
 		page.add_theme_constant_override("separation", 10)
 		inset.add_child(page)
 		_pages.append(page)
+	_build_world(_pages[0])
 	_build_sky(_pages[0])
 	_build_cars(_pages[1])
 	_build_tuning(_pages[2])
@@ -272,17 +357,106 @@ func _build() -> void:
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 8)
 	box.add_child(footer)
-	var close := Button.new()
-	close.text = "Back to driving"
-	close.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	close.pressed.connect(toggle)
-	footer.add_child(close)
+	_close = Button.new()
+	_close.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_close.theme_type_variation = "AccentButton"
+	_close.pressed.connect(func() -> void:
+		if _use == Use.GARAGE:
+			_finish(true)
+		else:
+			_back())
+	_leave = Button.new()
+	_leave.custom_minimum_size.x = 130.0
+	_leave.pressed.connect(func() -> void:
+		if _use == Use.GARAGE:
+			_finish(false)
+		else:
+			_save()
+			leave_requested.emit())
+	footer.add_child(_leave)
+	footer.add_child(_close)
 	_quit = Button.new()
 	_quit.text = "Quit game"
-	_quit.custom_minimum_size.x = 150.0
+	_quit.custom_minimum_size.x = 130.0
 	_quit.pressed.connect(_quit_pressed)
 	_quit.focus_exited.connect(func() -> void: _quit.text = "Quit game")
 	footer.add_child(_quit)
+
+
+## The land being driven through, and ways to keep it.
+func _build_world(page: VBoxContainer) -> void:
+	_this_world = VBoxContainer.new()
+	_this_world.add_theme_constant_override("separation", 10)
+	page.add_child(_this_world)
+	_section(_this_world, "This world")
+	_name = LineEdit.new()
+	_name.max_length = 40
+	_name.custom_minimum_size.x = CONTROL_WIDTH
+	_row(_this_world, "Name").add_child(_name)
+	var row := _row(_this_world, "Seed")
+	var code := Label.new()
+	code.add_theme_color_override("font_color", ACCENT)
+	row.add_child(code)
+	_refresh.append(func() -> void: code.text = str(_plan().number))
+	var copy := Button.new()
+	copy.text = "Copy"
+	copy.pressed.connect(func() -> void:
+		DisplayServer.clipboard_set(_plan().code())
+		_say("Copied %s. Anyone can paste it into the seed box under Go Drive to get this same land." % _plan().code()))
+	row.add_child(copy)
+	var buttons := HBoxContainer.new()
+	buttons.add_theme_constant_override("separation", 8)
+	_this_world.add_child(buttons)
+	for choice: Array in [["Save world", _save_world], ["Save as a file…", _save_world_file]]:
+		var button := Button.new()
+		button.text = choice[0]
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.pressed.connect(choice[1])
+		buttons.add_child(button)
+	_note(_this_world, 3, func() -> String:
+		if _said:
+			return _said
+		if _plan().file:
+			return "Saved. Save it again to keep where you are now."
+		return "Saving keeps the land, where you are and every tree you've knocked down. Find it again under Go Drive.")
+	_files = FileDialog.new()
+	_files.use_native_dialog = true
+	_files.access = FileDialog.ACCESS_FILESYSTEM
+	_files.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	_files.filters = PackedStringArray(["*.%s;Chill Off-Road world" % WorldPlan.EXTENSION])
+	_files.file_selected.connect(_write_world)
+	add_child(_files)
+
+
+func _say(words: String) -> void:
+	_said = words
+	_note_world()
+
+
+func _note_world() -> void:
+	for note in _notes:
+		note.call()
+
+
+func _save_world() -> void:
+	_drive().note_spot()
+	var worked := _plan().keep(_name.text)
+	_name.text = _plan().name
+	_say("Saved as \"%s\"." % _plan().name if worked else "That didn't work. There may be no room on the disk.")
+
+
+func _save_world_file() -> void:
+	_files.current_dir = OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
+	_files.current_file = (_name.text if _name.text.strip_edges() else _plan().describe()).validate_filename() + "." + WorldPlan.EXTENSION
+	_files.popup_centered_ratio(0.6)
+
+
+func _write_world(path: String) -> void:
+	if path.get_extension() != WorldPlan.EXTENSION:
+		path += "." + WorldPlan.EXTENSION
+	_drive().note_spot()
+	_plan().name = _name.text.strip_edges()
+	_say("Saved to %s." % path if _plan().write(path) else "Couldn't write there. Try another folder.")
 
 
 func _build_sky(page: VBoxContainer) -> void:
@@ -332,11 +506,11 @@ func _build_cars(page: VBoxContainer) -> void:
 		var words := VBoxContainer.new()
 		words.alignment = BoxContainer.ALIGNMENT_CENTER
 		words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_line(words, car.name, 24, TEXT)
-		_line(words, car.kind, 15, ACCENT)
-		_line(words, car.about, 15, Color(TEXT, 0.62))
+		add_line(words, car.name, 24, TEXT)
+		add_line(words, car.kind, 15, ACCENT)
+		add_line(words, car.about, 15, Color(TEXT, 0.62))
 		row.add_child(words)
-		_fill_card(card, row)
+		fill_card(card, row)
 		card.pressed.connect(func() -> void:
 			Garage.drive(car.id)
 			_sync()
@@ -395,9 +569,9 @@ func _show_presets(open: bool) -> void:
 		var card := _card(_preset_grid, 82.0)
 		var words := VBoxContainer.new()
 		words.add_theme_constant_override("separation", 0)
-		_line(words, choice[0], 17, TEXT)
-		_line(words, choice[1], 14, Color(TEXT, 0.62))
-		_fill_card(card, words)
+		add_line(words, choice[0], 17, TEXT)
+		add_line(words, choice[1], 14, Color(TEXT, 0.62))
+		fill_card(card, words)
 		var mine := card.get_index() == fitted
 		card.set_pressed_no_signal(mine)
 		card.pressed.connect(func() -> void:
@@ -422,7 +596,7 @@ func _card(parent: Control, height: float) -> Button:
 	return card
 
 
-func _fill_card(card: Button, content: Control) -> void:
+static func fill_card(card: Button, content: Control) -> void:
 	var inset := MarginContainer.new()
 	inset.set_anchors_preset(Control.PRESET_FULL_RECT)
 	for side in ["left", "right", "top", "bottom"]:
@@ -433,7 +607,7 @@ func _fill_card(card: Button, content: Control) -> void:
 		part.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 
-func _line(parent: Control, text: String, size: int, color: Color) -> void:
+static func add_line(parent: Control, text: String, size: int, color: Color) -> void:
 	var label := Label.new()
 	label.text = text
 	label.add_theme_font_size_override("font_size", size)
@@ -557,6 +731,11 @@ func _build_body(page: VBoxContainer) -> void:
 		_damage().repair(false)
 		apply_settings())
 	page.add_child(mend)
+	var clean := Button.new()
+	clean.text = "Wash the car"
+	clean.pressed.connect(func() -> void:
+		get_tree().call_group("car_dirt", "wash"))
+	page.add_child(clean)
 	_note(page, 1, func() -> String:
 		var damage := _damage()
 		if damage == null or not damage.is_damaged():
@@ -681,6 +860,7 @@ func _build_general(page: VBoxContainer) -> void:
 	_choices(page, "Clock", "clock", Settings.CLOCKS)
 	_section(page, "View")
 	_slider(page, "Field of view", "fov", 50.0, 90.0, 1.0, func(v: float) -> String: return "%d°" % v)
+	_toggle(page, "The car gets dirty", "dirt")
 	_slider(page, "Crash shake", "camera_shake", 0.0, 1.5, 0.1, _percent)
 	_section(page, "Sound")
 	_slider(page, "Volume", "volume", 0.0, 1.0, 0.05, _percent)
@@ -725,6 +905,9 @@ func _build_interface(page: VBoxContainer) -> void:
 
 
 func _build_controls(page: VBoxContainer) -> void:
+	_section(page, "Steering")
+	_choices(page, "Steering wheel", "steering", ["Simple", "Full 900°"])
+	_note(page, 2, func() -> String: return STEERING_NOTES[clampi(Settings.read("steering"), 0, 1)])
 	_section(page, "Keys and buttons")
 	var grid := GridContainer.new()
 	grid.columns = 3
@@ -765,7 +948,7 @@ func _place_and_size(page: Control, piece: String) -> void:
 
 # --- Rows -------------------------------------------------------------------------
 
-func _percent(value: float) -> String:
+static func _percent(value: float) -> String:
 	return "%d%%" % roundi(value * 100.0)
 
 
@@ -821,7 +1004,7 @@ func _add_slider(page: Control, text: String, low: float, high: float, step: flo
 	value.custom_minimum_size.x = 76.0
 	value.add_theme_color_override("font_color", ACCENT)
 	row.add_child(value)
-	var slider := _make_slider(low, high, step)
+	var slider := make_slider(low, high, step)
 	slider.custom_minimum_size.x = CONTROL_WIDTH - 20.0
 	slider.size_flags_horizontal = Control.SIZE_FILL
 	slider.value_changed.connect(func(v: float) -> void:
@@ -899,7 +1082,7 @@ func _option_buttons(parent: Control, count: int, getter: Callable, setter: Call
 
 
 ## A dot of color with a thin light rim, so dark ones still show on the panel.
-func _swatch(color: Variant) -> Texture2D:
+static func _swatch(color: Variant) -> Texture2D:
 	if color == null:
 		return _svg(22, 22, '<circle cx="11" cy="11" r="8.5" fill="none" stroke="#f2f0e6" stroke-opacity="0.7" stroke-width="1.5"/><path d="M5 17 L17 5" stroke="#f2f0e6" stroke-opacity="0.7" stroke-width="1.5"/>')
 	return _svg(22, 22, '<circle cx="11" cy="11" r="9" fill="#%s" stroke="#f2f0e6" stroke-opacity="0.3"/>' % (color as Color).to_html(false))
@@ -952,7 +1135,7 @@ func _reset_button(page: Control, tab: String, text := "Reset this tab") -> void
 	page.add_child(button)
 
 
-func _make_slider(min_value: float, max_value: float, step: float) -> HSlider:
+static func make_slider(min_value: float, max_value: float, step: float) -> HSlider:
 	var slider := HSlider.new()
 	slider.min_value = min_value
 	slider.max_value = max_value
@@ -964,11 +1147,11 @@ func _make_slider(min_value: float, max_value: float, step: float) -> HSlider:
 
 # --- Look -------------------------------------------------------------------------
 
-func _make_theme() -> Theme:
+static func make_theme() -> Theme:
 	var theme := Theme.new()
 	theme.default_font_size = 17
 	theme.set_color("font_color", "Label", TEXT)
-	theme.set_stylebox("panel", "PanelContainer", _box(Color(0.07, 0.09, 0.11, 0.84), 20, 24))
+	theme.set_stylebox("panel", "PanelContainer", make_box(Color(0.07, 0.09, 0.11, 0.84), 20, 24))
 
 	theme.set_type_variation("SectionLabel", "Label")
 	theme.set_color("font_color", "SectionLabel", ACCENT)
@@ -977,7 +1160,7 @@ func _make_theme() -> Theme:
 	above.content_margin_top = 10.0
 	theme.set_stylebox("normal", "SectionLabel", above)
 
-	var focus := _box(Color(0, 0, 0, 0), 10, 0)
+	var focus := make_box(Color(0, 0, 0, 0), 10, 0)
 	focus.draw_center = false
 	focus.set_border_width_all(2)
 	focus.border_color = ACCENT
@@ -987,10 +1170,10 @@ func _make_theme() -> Theme:
 		theme.set_stylebox("focus", type, focus)
 	for type in ["Button", "CheckButton", "AccentButton"]:
 		var rest := Color(1, 1, 1, 0.08) if type != "AccentButton" else Color(ACCENT, 0.28)
-		theme.set_stylebox("normal", type, _box(rest, 10, 11))
-		theme.set_stylebox("hover", type, _box(Color(rest, rest.a + 0.08), 10, 11))
-		theme.set_stylebox("pressed", type, _box(Color(ACCENT, 0.35), 10, 11))
-		theme.set_stylebox("hover_pressed", type, _box(Color(ACCENT, 0.45), 10, 11))
+		theme.set_stylebox("normal", type, make_box(rest, 10, 11))
+		theme.set_stylebox("hover", type, make_box(Color(rest, rest.a + 0.08), 10, 11))
+		theme.set_stylebox("pressed", type, make_box(Color(ACCENT, 0.35), 10, 11))
+		theme.set_stylebox("hover_pressed", type, make_box(Color(ACCENT, 0.45), 10, 11))
 		theme.set_color("font_color", type, TEXT)
 		for state in ["font_pressed_color", "font_hover_color", "font_hover_pressed_color", "font_focus_color"]:
 			theme.set_color(state, type, Color.WHITE)
@@ -1010,43 +1193,49 @@ func _make_theme() -> Theme:
 	for state in ["unchecked", "unchecked_disabled"]:
 		theme.set_icon(state, "CheckButton", _switch_icon(false))
 
+	theme.set_stylebox("normal", "LineEdit", make_box(Color(0, 0, 0, 0.28), 10, 11))
+	theme.set_stylebox("focus", "LineEdit", focus)
+	theme.set_color("font_color", "LineEdit", TEXT)
+	theme.set_color("caret_color", "LineEdit", ACCENT)
+	theme.set_color("selection_color", "LineEdit", Color(ACCENT, 0.35))
+
 	# Tabs: plain text, with the open one underlined.
-	theme.set_stylebox("normal", "TabButton", _box(Color(0, 0, 0, 0), 10, 11))
-	theme.set_stylebox("hover", "TabButton", _box(Color(1, 1, 1, 0.08), 10, 11))
-	var open := _box(Color(ACCENT, 0.16), 4, 11)
+	theme.set_stylebox("normal", "TabButton", make_box(Color(0, 0, 0, 0), 10, 11))
+	theme.set_stylebox("hover", "TabButton", make_box(Color(1, 1, 1, 0.08), 10, 11))
+	var open := make_box(Color(ACCENT, 0.16), 4, 11)
 	open.border_width_bottom = 3
 	open.border_color = ACCENT
 	theme.set_stylebox("pressed", "TabButton", open)
 	theme.set_stylebox("hover_pressed", "TabButton", open)
 	theme.set_color("font_color", "TabButton", Color(TEXT, 0.7))
 
-	var track := _box(Color(1, 1, 1, 0.15), 4, 0)
+	var track := make_box(Color(1, 1, 1, 0.15), 4, 0)
 	track.content_margin_top = 3.0
 	track.content_margin_bottom = 3.0
 	theme.set_stylebox("slider", "HSlider", track)
-	theme.set_stylebox("grabber_area", "HSlider", _box(Color(ACCENT, 0.8), 4, 0))
-	theme.set_stylebox("grabber_area_highlight", "HSlider", _box(ACCENT, 4, 0))
+	theme.set_stylebox("grabber_area", "HSlider", make_box(Color(ACCENT, 0.8), 4, 0))
+	theme.set_stylebox("grabber_area_highlight", "HSlider", make_box(ACCENT, 4, 0))
 	var knob := _svg(18, 18, '<circle cx="9" cy="9" r="8" fill="#f2f0e6"/>')
 	theme.set_icon("grabber", "HSlider", knob)
 	theme.set_icon("grabber_highlight", "HSlider", knob)
 
-	theme.set_stylebox("scroll", "VScrollBar", _box(Color(1, 1, 1, 0.05), 4, 3))
+	theme.set_stylebox("scroll", "VScrollBar", make_box(Color(1, 1, 1, 0.05), 4, 3))
 	for state in ["grabber", "grabber_highlight", "grabber_pressed"]:
-		theme.set_stylebox(state, "VScrollBar", _box(Color(1, 1, 1, 0.22 if state == "grabber" else 0.35), 4, 3))
+		theme.set_stylebox(state, "VScrollBar", make_box(Color(1, 1, 1, 0.22 if state == "grabber" else 0.35), 4, 3))
 	return theme
 
 
-func _switch_icon(on: bool) -> Texture2D:
+static func _switch_icon(on: bool) -> Texture2D:
 	var body := "#" + (ACCENT if on else Color(0.34, 0.36, 0.38)).to_html(false)
 	return _svg(42, 24, '<rect x="1" y="2" width="40" height="20" rx="10" fill="%s"/><circle cx="%d" cy="12" r="7.5" fill="#f7f5ee"/>' % [body, 31 if on else 11])
 
 
 ## Small drawn icon that stays sharp at any interface size.
-func _svg(width: int, height: int, shapes: String) -> Texture2D:
+static func _svg(width: int, height: int, shapes: String) -> Texture2D:
 	return DPITexture.create_from_string('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d">%s</svg>' % [width, height, shapes])
 
 
-func _box(color: Color, radius: int, margin: float) -> StyleBoxFlat:
+static func make_box(color: Color, radius: int, margin: float) -> StyleBoxFlat:
 	var box := StyleBoxFlat.new()
 	box.bg_color = color
 	box.set_corner_radius_all(radius)

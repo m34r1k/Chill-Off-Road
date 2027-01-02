@@ -57,6 +57,9 @@ var flow := false
 var cloud_coverage := 0.35
 var weather := Weather.CLEAR
 
+## Clouds keep drifting even while the game is paused (in the main menu).
+var drifting := false
+
 # What is currently shown; eases toward the settings above.
 var _time := 18.0
 var _coverage := 0.35
@@ -92,7 +95,7 @@ func _process(delta: float) -> void:
 	var paused := get_tree().paused
 	if flow and not paused:
 		time_of_day = fposmod(time_of_day + delta * 24.0 / (day_length_minutes * 60.0), 24.0)
-	if not paused:
+	if not paused or drifting:
 		_cloud_offset += wind * delta
 
 	_time = fposmod(_time + wrapf(time_of_day - _time, -12.0, 12.0) * _ease(2.5, delta), 24.0)
@@ -111,6 +114,10 @@ func darkness() -> float:
 
 
 ## How wet the ground is, 0..1. Soaks up over a rainy spell and dries slowly.
+func raining() -> float:
+	return _rain
+
+
 func wetness() -> float:
 	return _wet
 
@@ -217,6 +224,11 @@ func _apply() -> void:
 	_car.surface_grip = lerpf(1.0, 0.88, _rain)
 	_car.set_headlights(daylight * (1.0 - 0.5 * _rain) < 0.3)
 	_update_rain(daylight)
+
+
+## Which way the sun is right now.
+func sun_direction() -> Vector3:
+	return _sun_direction(_time)
 
 
 ## The sun rises in the east, arcs over, sets in the west, then keeps going

@@ -24,7 +24,7 @@ const DEFAULTS := {
 	"game": {"mode": 0}, # on the General tab, but resetting that leaves it alone
 	"general": {
 		"speed_unit": 0, "distance_unit": 0, "clock": 0,
-		"fov": 65.0, "camera_shake": 1.0, "volume": 0.8, "engine_volume": 1.0,
+		"fov": 65.0, "camera_shake": 1.0, "dirt": true, "volume": 0.8, "engine_volume": 1.0,
 		"fullscreen": false, "vsync": true, "frame_limit": 0,
 	},
 	"interface": {
@@ -57,6 +57,7 @@ const DEFAULTS := {
 	},
 	"controls": {
 		"mouse_speed": 1.0, "stick_speed": 1.0, "invert_look": false, "recenter": true,
+		"steering": 0,             # Steering.SIMPLE or FULL
 	},
 	"debug": {
 		"debug_overlay": false,

@@ -21,6 +21,7 @@ const PULLEY := Vector3(0.0, -0.1, -1.555)
 const STRUT_FOOT := Vector3(0.772, 0.27, -1.0)
 const STRUT_HEAD := Vector3(0.735, 0.325, -1.36)
 const STRUT_TUBE := 0.27
+const LOOSE_AT := Vector3(0.0, 0.5, -1.31)     ## Where the hood starts from when it's blown off.
 
 var gone := false              ## The hood has been blown off.
 
@@ -112,10 +113,20 @@ func blow_off(push: Vector3) -> void:
 		copy.position = Vector3(0.0, -0.37, 1.31)
 	add_child(_loose)
 	_loose.add_collision_exception_with(_car)
-	_loose.global_transform = _car.global_transform * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.5, -1.31))
+	_loose.global_transform = _car.global_transform * Transform3D(Basis.IDENTITY, LOOSE_AT)
 	_loose.linear_velocity = _car.linear_velocity * 0.5 + Vector3.UP * 8.5 + push
 	_loose.angular_velocity = Vector3(randf_range(3.0, 6.0), randf_range(-2.0, 2.0), randf_range(-3.0, 3.0))
 	_loose.reset_physics_interpolation()
+
+
+## Is this a piece of the hood that has come off?
+func is_loose(part: Node) -> bool:
+	return _loose != null and _loose.is_ancestor_of(part)
+
+
+## Where the car would be if the hood that came off were still on it.
+func hood_frame() -> Transform3D:
+	return _loose.get_global_transform_interpolated() * Transform3D(Basis.IDENTITY, LOOSE_AT).affine_inverse()
 
 
 ## A fresh car.

@@ -8,7 +8,8 @@ extends Node3D
 ##   - Every crash throws up bits of whatever was hit (bark and leaves, rock
 ##     chips, dirt) and a few flakes of paint, and shakes the camera.
 ##   - Trees fall when hit fast enough or often enough (see Vegetation), and the car
-##     carries on with the speed it has left.
+##     carries on with the speed it has left. Only the part of the blow the tree
+##     stood up to harms the car.
 ##   - The engine has a condition from 1 to 0. What a crash costs it depends on
 ##     how hard the car hit (twice the speed does far more than twice the harm,
 ##     and a glancing blow does less) and on where: the nose, right in front of
@@ -30,9 +31,16 @@ extends Node3D
 ##     one the other way round.
 ##   - Water in the engine stops it and wears it too (see Wading).
 ##   - At 0 it smokes and dies over a few seconds, and catches fire if the last
-##     hit was a hard one. Only a single huge hit blows the car up.
+##     hit was a hard one. Only a single huge hit, at highway speed, blows the car
+##     up. Either way the fire blackens it bit by bit, from the engine outward (see
+##     CarBurn).
 ##   - Whatever is hit gets bent out of shape (see CarDents), by how fast it was
-##     hit. That goes for rolling over as well, though it doesn't hurt the engine.
+##     hit.
+##   - Damage that only shows starts much earlier and never touches how the car drives
+##     (see _touch). Every knock on the body leaves a ding and scuffed paint,
+##     sliding along something scratches it (see CarMarks), and glass, lamps and mirrors
+##     near a knock break. So rolling over ruins the bodywork and the windows, but the
+##     car carries on, as long as it didn't come down hard enough to bend a wheel.
 ##   - Once the car is done for, a card says what happened and why.
 ## All of that is Real mode. In Chill mode nothing breaks, bends or pops: a crash
 ## only throws up bits of what was hit, and trees still fall.
@@ -50,7 +58,9 @@ const TREE_KNOCK_KMH := 5.0     ## Bumps this fast count as a knock on a tree.
 ## Speeds for a square, head-on hit. Anywhere else on the car it takes more.
 const HARMLESS_KMH := 10.0      ## Up to this does the engine no harm.
 const FIRE_KMH := 25.0          ## A finishing hit this hard starts a fire.
-const EXPLODE_KMH := 37.0       ## One hit this hard uses up a whole healthy engine at once.
+const BREAKS_KMH := 65.0        ## One hit this hard finishes a healthy engine.
+const EXPLODE_KMH := 100.0      ## One hit this hard blows the car up.
+const STRIKE_BREAKS_KMH := 37.0 ## Slammed straight into from below, the engine and gearbox take less.
 const GEARBOX_FROM := -0.65     ## Where along the car the engine ends and the gearbox starts...
 const GEARBOX_TO := 0.65        ## ...and where that ends (m, the nose at -1.95).
 const PLATE_LETS_THROUGH := 0.15  ## How much of a blow gets past a skid plate.
@@ -58,6 +68,7 @@ const STEAM_BELOW := 0.75       ## Engine condition where it starts to steam.
 const HEATS := 0.3              ## How fast a leaking engine heats up when worked hard (1/s)...
 const COOLS := 0.045            ## ...and how fast any engine cools (1/s).
 const COOLED := 0.55            ## It gives full power again once it's down to this.
+const SNOW_SOFTENS := 0.6       ## Landing in snow.
 const PULL_FELT := 0.03         ## How far out of line the front wheels are before it's worth telling (radians).
 ## How fast a tire can hit something before it pops, at standard pressure (m/s).
 const ROCK_POPS := 4.4          ## A rock: about 27 km/h over a small one.
@@ -69,6 +80,7 @@ const MISSES_BELOW := 0.9       ## ...and where it starts to miss beats.
 const ENGINE_DIES_IN := 7.0     ## Seconds of smoking before the engine stops.
 const CRASH_WINDOW := 14        ## Physics steps (~0.12 s) a crash's speed loss must happen within.
 
+const BAY := Vector3(0.0, 0.45, -1.3)   ## Where steam, smoke and flames come out.
 const WHEEL_NAMES := ["front left wheel", "front right wheel", "rear left wheel", "rear right wheel"]
 const TIRE_NAMES := ["front left", "front right", "rear left", "rear right"]
 
@@ -103,10 +115,11 @@ var _steam: GPUParticles3D
 var _smoke: GPUParticles3D
 var _fire: GPUParticles3D
 var _fire_light: OmniLight3D
-var _style: CarStyle
+var _burn: CarBurn
 var _dents: CarDents
 var _bay: EngineBay
-var _since_dent := 1.0            # Seconds.
+var _marks: CarMarks
+var _sore: Array = []             # Spots that have just been hit: [where on the car, how far around (m), seconds left].
 var _card_layer: CanvasLayer
 var _card: PanelContainer
 var _card_title: Label
@@ -125,26 +138,31 @@ func _ready() -> void:
 	_car.contact_monitor = true
 	_car.max_contacts_reported = 24
 
-	_style = _car.get_node("Style")
+	_burn = CarBurn.new()
+	_car.add_child(_burn)
 	_dents = _car.get_node("Dents")
+	_marks = CarMarks.new()
+	_marks.name = "Marks"
+	_car.add_child(_marks)
+	_dents.set_marks(_marks)
+	_dents.shattered.connect(_on_shattered)
 	_bay = _car.get_node("EngineBay")
 	for i in _car.wheels.size():
 		_car.wheels[i].popped.connect(_on_popped.bind(i))
 	_car.replaced.connect(repair.bind(false))
 
 	# Steam, smoke and fire come out of the engine bay under the bonnet.
-	var bay := Vector3(0.0, 0.45, -1.3)
 	_steam = Effects.make_smoke(false)
 	_smoke = Effects.make_smoke(true)
 	_fire = Effects.make_fire()
 	for emitter in [_steam, _smoke, _fire]:
 		_car.add_child(emitter)
-		emitter.position = bay
+		emitter.position = BAY
 	_fire_light = OmniLight3D.new()
 	_fire_light.light_color = Color(1.0, 0.55, 0.2)
 	_fire_light.omni_range = 9.0
 	_fire_light.light_energy = 0.0
-	_fire_light.position = bay + Vector3.UP * 0.8
+	_fire_light.position = BAY + Vector3.UP * 0.8
 	_car.add_child(_fire_light)
 
 	_build_card()
@@ -209,6 +227,11 @@ func _process(delta: float) -> void:
 			emitter.visible = true
 	if _fire.emitting:
 		_fire_light.light_energy = 2.2 + sin(Time.get_ticks_msec() * 0.023) * 0.5 + randf() * 0.6
+		# The flames follow the burn along the car.
+		var along := smoothstep(CarBurn.NOSE, CarBurn.ALL * 0.7, _burn.reach)
+		_fire.position = BAY + Vector3(0.0, 0.0, 1.0) * along
+		_fire.amount_ratio = lerpf(0.65, 1.0, along)
+		(_fire.process_material as ParticleProcessMaterial).emission_box_extents = Vector3(0.6, 0.1 + 0.2 * along, 0.7 + 0.9 * along)
 	# A brief, smooth camera shake after a crash: small, and gone in a moment.
 	_shake = move_toward(_shake, 0.0, delta * 2.2)
 	var t := Time.get_ticks_msec() * 0.001
@@ -243,8 +266,11 @@ func _physics_process(delta: float) -> void:
 	if _speeds.size() > CRASH_WINDOW:
 		_speeds.pop_front()
 	_cooldown -= delta
-	_since_dent += delta
+	for spot in _sore:
+		spot[2] -= delta
+	_sore = _sore.filter(func(spot: Array) -> bool: return spot[2] > 0.0)
 	if _cooldown > 0.0:
+		_touch(velocity_before, spin_before)
 		return
 	var strike := _find_strike(velocity_before, spin_before)
 	if not strike.is_empty():
@@ -261,7 +287,7 @@ func _physics_process(delta: float) -> void:
 	if before.length() - now.length() >= 1.6 and now.length() <= before.length() * 0.65:
 		hit = _find_hit(before)
 	if hit.is_empty():
-		_slam(velocity_before, spin_before)
+		_touch(velocity_before, spin_before)
 		return
 	_cooldown = 0.5
 	_speeds.clear()
@@ -374,38 +400,111 @@ func _find_hit(before: Vector3) -> Dictionary:
 	return best
 
 
-## Anything else that hits the car hard enough to leave a mark: landing on its
-## roof or side, or clipping a tree in passing.
-func _slam(velocity: Vector3, spin: Vector3) -> void:
+## Everything else that touches the body: coming down on its roof or side, or scraping
+## past a tree. This is where the damage comes from that can only be seen.
+func _touch(velocity: Vector3, spin: Vector3) -> void:
 	var body_state := PhysicsServer3D.body_get_direct_state(_car.get_rid())
-	if body_state == null or _since_dent < 0.3:
+	if body_state == null or body_state.get_contact_count() == 0:
 		return
-	var fastest := HARMLESS_KMH / 3.6
-	var found := -1
+	for patch in _patches(body_state, velocity, spin):
+		var kmh: float = patch.closing * 3.6
+		var at: Vector3 = patch.at
+		var kind := "flat"
+		var collider := patch.collider as StaticBody3D
+		var owner: Node = collider.shape_owner_get_owner(collider.shape_find_owner(patch.shape)) if collider else null
+		if owner and owner.has_meta("prop_index"):
+			kind = "post" if _prop(collider, owner) in WorldGen.TREES else "lump"
+			if kind == "post" and kmh > HARMLESS_KMH and not _is_sore(at):
+				_vegetation.hit_tree(collider.get_parent(), owner.get_meta("prop_index"), at, velocity.normalized(), clampf((kmh - 5.0) / 35.0, 0.0, 1.0), kmh)
+		if Settings.chill():
+			if kmh > HARMLESS_KMH:
+				_sore.append([_car.to_local(at), 0.45, 0.3])
+			continue
+		_mark(patch, kind, kmh, velocity)
+
+
+func _mark(patch: Dictionary, kind: String, kmh: float, velocity: Vector3) -> void:
+	var at: Vector3 = patch.at
+	if patch.tire:
+		# It takes a good deal to hurt the car through its tires.
+		if kmh >= CarDents.BENDS_WHEELS_KMH and not _is_sore(at):
+			_dent(at, patch.normal, velocity.normalized(), kmh, kind)
+		return
+	var surface := _world.surface_at_local(at) if kind == "flat" else [World.Surface.GRAVEL, Color.BLACK]
+	var snow: bool = surface[0] == World.Surface.SNOW
+	var dirty: bool = kind == "flat" and not surface[0] in [World.Surface.SNOW, World.Surface.ICE, World.Surface.WATER]
+	var to_car := _car.global_basis.inverse()
+	var normal: Vector3 = to_car * (patch.normal as Vector3)
+	var moving: Vector3 = to_car * (patch.moving as Vector3)
+	var points: PackedVector3Array = patch.points
+	if not snow:
+		# Somewhere on whatever part of it is touching.
+		var spot := points[randi() % points.size()].lerp(points[randi() % points.size()], randf())
+		_marks.scrape(spot, normal, moving, dirty)
+	else:
+		kmh *= SNOW_SOFTENS
+	if kmh < CarDents.DINGS_FROM or _is_sore(at):
+		return
+	_marks.scuff(points, normal, moving, kmh * (0.3 if snow else 1.0), dirty)
+	_dents.shock(points, kmh)
+	if kmh > HARMLESS_KMH:
+		_shake = maxf(_shake, clampf(kmh / 60.0, 0.0, 0.6))
+		if dirty:
+			Effects.burst(self, at, "dirt", Vector3.UP, surface[1], clampf(kmh / 45.0, 0.2, 1.0))
+		_dent(at, patch.normal, velocity.normalized(), kmh, kind, true)
+	else:
+		_sore.append([_car.to_local(at), 0.35, 0.3])
+		_dents.ding(_car.to_local(at), _inward(normal, _car.to_local(at)), kmh)
+
+
+## The contacts of this moment, put together by what they touch and which way that
+## faces. `closing` is how fast the two came together (m/s), `at` where that was
+## fastest, `points` all of it in the car's space. Not the underside: see _find_strike.
+func _patches(body_state: PhysicsDirectBodyState3D, velocity: Vector3, spin: Vector3) -> Array[Dictionary]:
+	var patches: Array[Dictionary] = []
 	for i in body_state.get_contact_count():
 		var at := body_state.get_contact_local_position(i)
 		var normal := body_state.get_contact_local_normal(i)
-		if _car.to_local(at).y < -0.2 and absf(normal.dot(_car.global_basis.y)) > 0.6:
+		var spot := _car.to_local(at)
+		if spot.y < -0.2 and absf(normal.dot(_car.global_basis.y)) > 0.6:
 			continue
-		var closing := absf((velocity + spin.cross(at - _car.global_position)).dot(normal))
-		if closing > fastest:
-			fastest = closing
-			found = i
-	if found < 0:
-		return
-	var at := body_state.get_contact_local_position(found)
-	var kind := "flat"
-	var collider := body_state.get_contact_collider_object(found) as StaticBody3D
-	if collider:
-		var owner := collider.shape_owner_get_owner(collider.shape_find_owner(body_state.get_contact_collider_shape(found))) as Node
-		if owner and owner.has_meta("prop_index"):
-			kind = "post" if _prop(collider, owner) in WorldGen.TREES else "lump"
-			if kind == "post":
-				var kmh := fastest * 3.6
-				_vegetation.hit_tree(collider.get_parent(), owner.get_meta("prop_index"), at, velocity.normalized(), clampf((kmh - 5.0) / 35.0, 0.0, 1.0), kmh)
-	if Settings.chill():
-		return
-	_dent(at, body_state.get_contact_local_normal(found), velocity.normalized(), fastest * 3.6, kind)
+		var moving := velocity + spin.cross(at - _car.global_position)
+		var closing := absf(moving.dot(normal))
+		var collider := body_state.get_contact_collider_object(i)
+		var tire := _car.is_tire(body_state.get_contact_local_shape(i))
+		var mine: Dictionary = {}
+		for patch in patches:
+			if patch.collider == collider and patch.tire == tire and normal.dot(patch.normal) > 0.9 and (not tire or spot.distance_to(patch.points[0]) < 0.6):
+				mine = patch
+				break
+		if mine.is_empty():
+			mine = {"collider": collider, "shape": body_state.get_contact_collider_shape(i), "tire": tire, "points": PackedVector3Array(), "closing": -1.0}
+			patches.append(mine)
+		mine.points.append(spot)
+		if closing > mine.closing:
+			mine.closing = closing
+			mine.at = at
+			mine.normal = normal
+			mine.moving = moving
+	return patches
+
+
+func _is_sore(at: Vector3) -> bool:
+	var spot := _car.to_local(at)
+	for sore in _sore:
+		if spot.distance_to(sore[0]) < sore[1]:
+			return true
+	return false
+
+
+## Whichever way along `normal` goes into the car. All in the car's space.
+static func _inward(normal: Vector3, at: Vector3) -> Vector3:
+	return -normal if normal.dot(at - Vector3(0.0, 0.2, at.z * 0.8)) > 0.0 else normal
+
+
+func _on_shattered(at: Vector3) -> void:
+	var out := _car.global_basis * (at - Vector3(0.0, 0.3, at.z)).normalized()
+	Effects.burst(self, _car.to_global(at), "glass", out + _velocity * 0.1, Color.WHITE, 1.0 if absf(at.x) < 0.9 and at.y > 0.4 else 0.4)
 
 
 func _prop(body: StaticBody3D, shape: Node) -> int:
@@ -413,15 +512,15 @@ func _prop(body: StaticBody3D, shape: Node) -> int:
 
 
 ## Bends the car. Returns how far in it went (m).
-func _dent(at: Vector3, normal: Vector3, direction: Vector3, kmh: float, kind: String) -> float:
-	if _since_dent < 0.3:
+func _dent(at: Vector3, normal: Vector3, direction: Vector3, kmh: float, kind: String, rolled := false) -> float:
+	if _is_sore(at):
 		return 0.0
-	_since_dent = 0.0
+	_sore.append([_car.to_local(at), 0.6 if rolled else 1.3, 0.35 if rolled else 0.5])
 	# Away from whatever it was, and partly against the way the car was going.
 	if normal.dot(direction) > 0.0:
 		normal = -normal
 	var to_car := _car.global_basis.inverse()
-	return _dents.push(_car.to_local(at), to_car * (normal * 0.75 - direction * 0.35), kmh, kind)
+	return _dents.push(_car.to_local(at), to_car * (normal * 0.75 - direction * 0.35), kmh, kind, rolled)
 
 
 ## Something slamming into the bottom of the car, hard enough to do harm. Found
@@ -453,11 +552,11 @@ func _find_strike(velocity: Vector3, spin: Vector3) -> Dictionary:
 	return hardest
 
 
-## What a hit costs the engine when the engine takes all of it. The harm grows
-## with the square of the speed, like the energy of a real crash.
+## What a hit costs the engine when the engine takes all of it: 1 finishes a healthy
+## one. The harm grows with the square of the speed, like the energy of a real crash.
 static func harm(kmh: float) -> float:
 	var spare := HARMLESS_KMH * HARMLESS_KMH
-	return maxf(kmh * kmh - spare, 0.0) / (EXPLODE_KMH * EXPLODE_KMH - spare)
+	return maxf(kmh * kmh - spare, 0.0) / (BREAKS_KMH * BREAKS_KMH - spare)
 
 
 ## Which part of the car was hit, in words, and how much of the blow (0..1)
@@ -539,6 +638,7 @@ func _crash(hit: Dictionary, before: Vector3) -> void:
 	if kept > 0.0:
 		_car.linear_velocity = Vector3(before.x * kept, _car.linear_velocity.y, before.z * kept)
 		_car.angular_velocity *= 0.3
+		impact *= sqrt(1.0 - kept * kept) # the rest of it went on through
 	if Settings.chill():
 		_shake = maxf(_shake, 0.1 + 0.3 * strength)
 		crashed.emit(kmh, what)
@@ -548,11 +648,17 @@ func _crash(hit: Dictionary, before: Vector3) -> void:
 	crashed.emit(kmh, what)
 
 	var kind := "post" if what in ["a tree", "a cactus"] else ("lump" if what in ["a rock", "a fallen tree", "a fallen cactus"] else "flat")
+	var to_car := _car.global_basis.inverse()
 	if _popped.is_empty():
 		_pop_cause = "the crash"
 	if what in ["a rock", "a cactus", "a fallen cactus"] and _tire_rest <= 0.0:
 		_cut_tires(at, "a rock" if what == "a rock" else "a cactus", impact / 3.6)
 	var depth := _dent(at, hit.normal, direction, impact, kind)
+	if not hit.has("impact"):
+		var spot := _car.to_local(at)
+		var sliding := to_car * before * sqrt(1.0 - hit.square * hit.square)
+		_marks.scuff(PackedVector3Array([spot + Vector3(-0.15, 0.0, 0.0), spot + Vector3(0.15, 0.1, 0.0)]), to_car * (hit.normal as Vector3), sliding, impact, false)
+		_dents.shock(PackedVector3Array([spot]), impact)
 	if depth > 0.05 and not hit.has("impact") and kept == 0.0:
 		# The nose gives way, so the car keeps going that little bit further.
 		_car.linear_velocity = direction * minf(before.length() * 0.45, depth / 0.07)
@@ -560,7 +666,6 @@ func _crash(hit: Dictionary, before: Vector3) -> void:
 	_tell.call_deferred()
 	if state == State.WRECKED:
 		return
-	var to_car := _car.global_basis.inverse()
 	var part := part_hit(_car.to_local(at), to_car * (hit.normal as Vector3), to_car * direction, what in ["a tree", "a cactus"])
 	var under: bool = part.get("under", false)
 	var which: String = part.get("part", "engine")
@@ -568,11 +673,13 @@ func _crash(hit: Dictionary, before: Vector3) -> void:
 	var plate := under and plates >= (2 if which == "gearbox" else 1)
 	# Slamming down on open ground spreads the blow; a rock drives it into one spot.
 	var spread := 0.4 if under and what == "the ground" else 1.0
-	var cost: float = harm(impact) * part.share * spread * (PLATE_LETS_THROUGH if plate else 1.0)
+	var blow: float = harm(impact) * part.share * spread * (PLATE_LETS_THROUGH if plate else 1.0)
+	var cost := blow / harm(STRIKE_BREAKS_KMH) if hit.has("impact") else blow
+	var hot := blow >= harm(FIRE_KMH)
 	if cost <= 0.0:
 		return
 	var left := gearbox if which == "gearbox" else engine
-	hits.append({"what": what, "where": part.where, "part": which, "kmh": kmh, "cost": cost, "left": left, "under": under, "plate": plate})
+	hits.append({"what": what, "where": part.where, "part": which, "kmh": kmh, "cost": cost, "left": left, "under": under, "plate": plate, "hot": hot})
 	if which == "gearbox":
 		gearbox = maxf(gearbox - cost, 0.0)
 		_feel()
@@ -583,12 +690,12 @@ func _crash(hit: Dictionary, before: Vector3) -> void:
 	if _car.to_local(at).z < -1.2:
 		leak = minf(leak + cost * 1.25, 1.0)
 	_feel()
-	if cost >= 1.0:
+	if blow >= harm(EXPLODE_KMH):
 		_explode()
 	elif state == State.BREAKING:
-		_burn_when_dead = _burn_when_dead or cost >= harm(FIRE_KMH)
+		_burn_when_dead = _burn_when_dead or hot
 	elif engine <= 0.0:
-		_break_down(cost >= harm(FIRE_KMH))
+		_break_down(hot)
 
 
 ## A crash into something sharp takes the tires right next to it.
@@ -721,7 +828,7 @@ func _pop_text() -> String:
 ## The engine has swallowed water and stopped. In Real mode it's the worse for it.
 func drown(news: String) -> void:
 	if not Settings.chill() and state != State.WRECKED:
-		hits.append({"what": "water", "where": "", "part": "engine", "kmh": 0.0, "cost": DROWNING, "left": engine, "under": false, "plate": false})
+		hits.append({"what": "water", "where": "", "part": "engine", "kmh": 0.0, "cost": DROWNING, "left": engine, "under": false, "plate": false, "hot": false})
 		engine = maxf(engine - DROWNING, 0.0)
 		_feel()
 		if engine <= 0.0:
@@ -792,7 +899,6 @@ func _explode() -> void:
 	# The blast throws the car up and gives it a spin.
 	_car.apply_central_impulse(Vector3.UP * _car.mass * 6.0 + Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)) * _car.mass * 1.5)
 	_car.apply_torque_impulse(Vector3(randf_range(-1, 1), randf_range(-0.5, 0.5), randf_range(-1, 1)) * _car.mass * 1.6)
-	_style.scorch()
 	_dents.blast()
 	_bay.blow_off(Vector3(randf_range(-2.0, 2.0), 0.0, randf_range(-2.0, 2.0)))
 	_steam.emitting = false
@@ -804,11 +910,7 @@ func _explode() -> void:
 
 func _ignite() -> void:
 	_fire.emitting = true
-	# The paint over the fire blackens bit by bit.
-	for step in 3:
-		get_tree().create_timer(1.5 + step * 2.5, false).timeout.connect(func() -> void:
-			if _fire.emitting:
-				_dents.soot(Vector3(0.0, 0.35, -1.3), 1.0 + step * 0.35, 0.35 + step * 0.25))
+	_burn.start(exploded)
 
 
 func _show_card(after: float) -> void:
@@ -857,7 +959,7 @@ func why() -> String:
 		else:
 			text += " Earlier crashes had already worn the %s down to %d%%.\nThe worst of those: %s." % [last.part, worn, worst_text]
 	if _burn_when_dead and not _car.drivetrain.broken:
-		if last.cost >= harm(FIRE_KMH):
+		if last.hot:
 			text += "\nThe last hit was hard enough to start a fire."
 		else:
 			text += "\nAnother hard hit while it was failing started a fire."
@@ -865,7 +967,7 @@ func why() -> String:
 
 
 func is_damaged() -> bool:
-	return engine < 1.0 or gearbox < 1.0 or _dents.is_dented() or _car.wheels.any(func(wheel: Wheel) -> bool: return wheel.is_flat())
+	return engine < 1.0 or gearbox < 1.0 or _dents.is_dented() or _dents.has_broken() or _marks.has_any() or _car.wheels.any(func(wheel: Wheel) -> bool: return wheel.is_flat())
 
 
 func get_car() -> Car:
@@ -903,8 +1005,10 @@ func repair(upright := true) -> void:
 		if get_tree().paused:
 			emitter.visible = false # it would hang in the air until the menu shuts
 	_fire_light.light_energy = 0.0
-	_style.restore()
+	_burn.clear()
 	_dents.clear()
+	_marks.clear()
+	_sore.clear()
 	(_car.get_node("Chassis") as Chassis).place() # the game may be paused
 	_bay.restore()
 	if _card_fade:

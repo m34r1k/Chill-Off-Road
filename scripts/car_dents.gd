@@ -2,6 +2,10 @@ class_name CarDents
 extends Node3D
 ## Bends the car where it gets hit.
 ##
+## There are two kinds of damage here. Light knocks only leave dings, and anything short
+## of BENDS_WHEELS_KMH stays in the bodywork, glass and lamps: it looks bad but the car
+## drives as before. Harder than that and the wheels are knocked out of line too.
+##
 ## Every crash is remembered as a dent: where it landed, which way it pushed,
 ## how deep, and whether the thing was a post, a boulder or a wall. Each panel's
 ## corners are then moved by it: pushed in at the front, folding up behind, and
@@ -21,6 +25,18 @@ const DEEPEST := 0.62          ## No single blow pushes further in than this (m)
 const MOST := 0.85             ## Nor do all of them together move a point further (m).
 const BREAKS_LAMP := 0.07      ## How far a lamp can be pushed before it breaks (m).
 const BREAKS_GLASS := 0.055
+const BENDS_WHEELS_KMH := 20.0 ## Slower hits than this never reach the wheels.
+const DINGS_FROM := 4.0        ## The lightest knock that leaves a mark (km/h)...
+const MOST_DINGS := 28         ## ...and how many of those it remembers.
+## Glass and lamps also break from knocks that hardly bend anything, like landing on the
+## roof. One this fast right on a window breaks it; smaller ones add up (km/h).
+const GLASS_KMH := 11.0
+const LAMP_KMH := 12.0
+const MIRROR_KMH := 9.0
+const SHAKES_LOOSE := 6.0      ## Anything slower does nothing to them.
+const GLASS_REACH := 0.35      ## How near it has to be (m).
+const WINDSHIELD_CRACKS := 0.4 ## The windshield is laminated: it cracks at this...
+const WINDSHIELD_GOES := 4.5   ## ...and only falls out at this, where other panes go at 1.
 const BENDS_WHEEL := 0.03      ## How far a wheel has to be pushed before it stays bent (m)...
 const BREAKS_SPRING := 0.1     ## ...and before its spring and damper are done for as well.
 const FLATTENS := 0.15         ## A wheel knocked this far loses its tire.
@@ -35,9 +51,13 @@ const HALF_HEIGHT := 0.35
 const ON_TOP := {"trim_on": 0.02, "decal": 0.02, "decal_soft": 0.02,
 		"lamp": 0.027, "tail": 0.027, "glass": 0.027, "metal_on": 0.03}
 
+## A pane of glass has just broken, at this point of the car.
+signal shattered(at: Vector3)
+
 ## The car's panes of glass and lamps, by roughly where their middles are.
 static var panes := {}
 static var lamps := {}
+const MIRRORS := ["MirrorL", "MirrorR"]
 
 var dents: Array[Dictionary] = []
 var nose_crush := 0.0          ## How far the middle of the nose has been pushed in (m).
@@ -49,7 +69,11 @@ var _task := -1                # The worker's task, while there is one.
 var _age := 0                  # Goes up with every repair, so late work is thrown away.
 var _cells: Array[Dictionary] = []
 var _broken := {}              # Panes and lamps that are gone.
-var _cracked := {}             # Panes that are crazed but still in.
+var _breaks := 0               # Goes up whenever something breaks.
+var _strain := {}              # Pane or lamp -> what it has taken so far. It breaks at 1.
+var _glass := {}               # Pane -> its corners, three to a triangle.
+var _dings := 0
+var _marks: CarMarks
 var _on_top := {}               # Material -> how much nearer.
 
 
@@ -57,6 +81,8 @@ var _on_top := {}               # Material -> how much nearer.
 class Bendable:
 	var source: Mesh
 	var hood := false
+	var fragile := false           # There's glass or a tail light in it...
+	var breaks := 0                # ...and this is how many things were broken when it was last made.
 	var surfaces := []             # [corners (indices into points), material, arrays from the mesh]
 	var rest := PackedVector3Array()
 	var points := PackedVector3Array()
@@ -82,6 +108,11 @@ func _measure() -> void:
 			"TailL": Vector3(-0.75, 0.19, back), "TailR": Vector3(0.75, 0.19, back)}
 
 
+## Where cracks are shown.
+func set_marks(marks: CarMarks) -> void:
+	_marks = marks
+
+
 ## Puts a mesh on part of the car. If the car is already dented, so is the part.
 func wear(part: MeshInstance3D, mesh: Mesh, hood := false) -> void:
 	if _skins.has(part) and _skins[part].source == mesh:
@@ -96,8 +127,11 @@ func wear(part: MeshInstance3D, mesh: Mesh, hood := false) -> void:
 	# Read now rather than in the middle of a crash: it has to wait for the graphics card.
 	for i in mesh.get_surface_count():
 		skin.surfaces.append([null, mesh.surface_get_material(i), mesh.surface_get_arrays(i)])
+		skin.fragile = skin.fragile or _is_fragile(mesh.surface_get_material(i))
 	_skins[part] = skin
-	if not dents.is_empty():
+	if skin.fragile:
+		_glass.clear()
+	if not dents.is_empty() or _breaks > 0:
 		_start()
 
 
@@ -105,8 +139,16 @@ func forget(part: MeshInstance3D) -> void:
 	_skins.erase(part)
 
 
+static func _is_fragile(material: Material) -> bool:
+	return material == CarStyle.glass_material or material.resource_path.ends_with("/tail.tres")
+
+
 func is_dented() -> bool:
 	return not dents.is_empty()
+
+
+func has_broken() -> bool:
+	return not _broken.is_empty()
 
 
 ## Where a point of the car has ended up after everything that hit it.
@@ -118,8 +160,8 @@ func where(p: Vector3, hood := false) -> Vector3:
 
 ## Something hit the car at `at`, pushing along `dir` (both in the car's space).
 ## kind: "post" (a tree), "lump" (a rock) or "flat" (the ground, a cliff).
-## Returns how far it went in.
-func push(at: Vector3, dir: Vector3, kmh: float, kind: String) -> float:
+## `rolled`: the car came down on it, rather than drove into it. Returns how far it went in.
+func push(at: Vector3, dir: Vector3, kmh: float, kind: String, rolled := false) -> float:
 	dir = dir.normalized()
 	# How much there is to crush before the stiff cage round the seats: the closer
 	# to it, the less gives. The nose is long and soft, the doors are neither.
@@ -134,7 +176,12 @@ func push(at: Vector3, dir: Vector3, kmh: float, kind: String) -> float:
 	else:
 		room = clampf(absf(at.x) - 0.25, 0.3, 0.6)
 		soft = 0.75
-	var depth := minf(clampf(0.0115 * (kmh - 9.0), 0.0, DEEPEST) * soft, room / 1.65)
+	var from := 9.0
+	if rolled and absf(dir.z) < 0.7:
+		# The whole car comes down on thin sheet metal, not on a bumper.
+		from = 5.0
+		soft = 0.95
+	var depth := minf(clampf((0.014 if from < 9.0 else 0.0115) * (kmh - from), 0.0, DEEPEST) * soft, room / 1.65)
 	if depth < 0.012:
 		return 0.0
 	var narrow := NARROW
@@ -151,9 +198,133 @@ func push(at: Vector3, dir: Vector3, kmh: float, kind: String) -> float:
 			broad = 1.6
 			upright = 0.5
 			focus = 0.3
+			if from < 9.0: # an edge or a corner takes it all
+				narrow = 0.55
+				broad = 1.0
+				focus = 0.6
 	_add({"at": at, "dir": dir, "depth": depth, "reach": room, "narrow": narrow * narrow, "broad": broad * broad,
-			"upright": upright, "focus": focus, "seed": randf() * TAU, "nose": dir.z > 0.6 and at.z < -0.9})
+			"upright": upright, "focus": focus, "seed": randf() * TAU, "nose": dir.z > 0.6 and at.z < -0.9,
+			"body_only": kmh < BENDS_WHEELS_KMH})
 	return depth
+
+
+## A light knock: a small dent in whatever panel it landed on, and nothing else.
+func ding(at: Vector3, dir: Vector3, kmh: float) -> void:
+	if kmh < DINGS_FROM or _dings >= MOST_DINGS:
+		return
+	_dings += 1
+	_add({"at": at, "dir": dir.normalized(), "depth": 0.006 + 0.003 * (kmh - DINGS_FROM), "reach": 0.35, "narrow": 0.05, "broad": 0.16,
+			"upright": 1.0, "focus": 0.7, "seed": randf() * TAU, "nose": false, "body_only": true, "ding": true})
+
+
+## What a knock does to the glass, lamps and mirrors around it. `points` are where it
+## touched, in the car's space.
+func shock(points: PackedVector3Array, kmh: float) -> void:
+	if kmh < SHAKES_LOOSE:
+		return
+	var before := _broken.size()
+	if _glass.is_empty():
+		_find_glass()
+	for pane: String in _glass:
+		if _broken.has(pane):
+			continue
+		var nearest := Vector3.ZERO
+		var away := INF
+		for p in points:
+			var on := _closest_on(_glass[pane], p)
+			if on.distance_to(p) < away:
+				away = on.distance_to(p)
+				nearest = on
+		var strain := _strained(pane, kmh / GLASS_KMH, away / GLASS_REACH)
+		if pane != "front":
+			if strain >= 1.0:
+				_break(pane, nearest)
+		elif strain >= WINDSHIELD_GOES:
+			_break(pane, nearest)
+		elif strain >= WINDSHIELD_CRACKS and away < GLASS_REACH * 1.5:
+			_crack(nearest, clampf(0.16 + 0.2 * strain, 0.0, 0.75))
+	for lamp: String in lamps:
+		if not _broken.has(lamp) and _strained(lamp, kmh / LAMP_KMH, _nearest(points, lamps[lamp]) / 0.3) >= 1.0:
+			_break(lamp, lamps[lamp])
+	for i in 2:
+		var mirror: String = MIRRORS[i]
+		var at := CabinLayout.SIDE_MIRROR_AT * Vector3(-1.0 if i == 0 else 1.0, 1.0, 1.0)
+		if not _broken.has(mirror) and _strained(mirror, kmh / MIRROR_KMH, _nearest(points, at) / 0.45) >= 1.0:
+			_break(mirror, at)
+	if _broken.size() > before:
+		_show_lamps()
+		_start()
+
+
+func _strained(part: String, hard: float, away: float) -> float:
+	_strain[part] = _strain.get(part, 0.0) + hard * hard * exp(-away * away) * randf_range(0.8, 1.3)
+	return _strain[part]
+
+
+func _break(part: String, at: Vector3) -> void:
+	if _broken.has(part):
+		return
+	_broken[part] = true
+	_breaks += 1
+	shattered.emit(where(at))
+
+
+## Cracks run from just inside the edge that was hit.
+func _crack(at: Vector3, reach: float) -> void:
+	if _marks == null or not _glass.has("front"):
+		return
+	var corners: PackedVector3Array = _glass.front
+	var on := _closest_on(corners, at.lerp(panes.front, 0.18))
+	var normal := Vector3.ZERO
+	for i in range(0, corners.size(), 3):
+		normal += (corners[i + 2] - corners[i]).cross(corners[i + 1] - corners[i])
+	_marks.crack(on, Vector3.RIGHT, normal.normalized().cross(Vector3.RIGHT).normalized(), reach)
+
+
+static func _nearest(points: PackedVector3Array, to: Vector3) -> float:
+	var away := INF
+	for p in points:
+		away = minf(away, p.distance_to(to))
+	return away
+
+
+func _find_glass() -> void:
+	for skin: Bendable in _skins.values():
+		for surface in skin.surfaces:
+			if surface[1] != CarStyle.glass_material:
+				continue
+			var vertices: PackedVector3Array = surface[2][Mesh.ARRAY_VERTEX]
+			var indices: PackedInt32Array = surface[2][Mesh.ARRAY_INDEX]
+			for i in range(0, indices.size(), 3):
+				var a := vertices[indices[i]]
+				var b := vertices[indices[i + 1]]
+				var c := vertices[indices[i + 2]]
+				var pane := pane_at((a + b + c) / 3.0)
+				var corners: PackedVector3Array = _glass.get(pane, PackedVector3Array())
+				corners.append_array([a, b, c])
+				_glass[pane] = corners
+
+
+## The point on these triangles that's closest to p.
+static func _closest_on(corners: PackedVector3Array, p: Vector3) -> Vector3:
+	var best := Vector3.INF
+	var away := INF
+	for i in range(0, corners.size(), 3):
+		var a := corners[i]
+		var b := corners[i + 1]
+		var c := corners[i + 2]
+		var normal := (b - a).cross(c - a).normalized()
+		var on := p - normal * (p - a).dot(normal)
+		if (b - a).cross(on - a).dot(normal) < 0.0 or (c - b).cross(on - b).dot(normal) < 0.0 or (a - c).cross(on - c).dot(normal) < 0.0:
+			on = Geometry3D.get_closest_point_to_segment(p, a, b)
+			for side in [[b, c], [c, a]]:
+				var other := Geometry3D.get_closest_point_to_segment(p, side[0], side[1])
+				if other.distance_squared_to(p) < on.distance_squared_to(p):
+					on = other
+		if on.distance_squared_to(p) < away:
+			away = on.distance_squared_to(p)
+			best = on
+	return best
 
 
 ## The car has blown up: panels burst outward, everything breaks.
@@ -161,23 +332,21 @@ func blast() -> void:
 	_add({"blast": true, "depth": 0.3, "seed": randf() * TAU})
 
 
-## Fire blackens what's round `at`.
-func soot(at: Vector3, radius: float, strength: float) -> void:
-	_add({"soot": strength, "at": at, "radius": radius, "depth": 0.0})
-
-
 ## Like new.
 func clear() -> void:
 	_age += 1
 	dents.clear()
 	_broken.clear()
-	_cracked.clear()
+	_breaks = 0
+	_strain.clear()
+	_dings = 0
 	nose_crush = 0.0
 	for part: MeshInstance3D in _skins.keys():
 		var old: Bendable = _skins[part]
 		var skin := Bendable.new()
 		skin.source = old.source
 		skin.hood = old.hood
+		skin.fragile = old.fragile
 		if not _busy and not old.rest.is_empty():
 			# Already taken apart: no need to do that again.
 			skin.surfaces = old.surfaces
@@ -204,13 +373,12 @@ func clear() -> void:
 
 func _add(dent: Dictionary) -> void:
 	dents.append(dent)
-	if not dent.has("soot"):
-		_break_things(dent)
-		_bend_wheels(dent)
-		_dent_shape(dent)
-		if dent.get("nose", false) or dent.has("blast"):
-			nose_crush = maxf(nose_crush, dent.depth)
-		set_process(true)
+	_break_things(dent)
+	_bend_wheels(dent)
+	_dent_shape(dent)
+	if dent.get("nose", false) or dent.has("blast"):
+		nose_crush = maxf(nose_crush, dent.depth)
+	set_process(true)
 	_start()
 
 
@@ -288,27 +456,30 @@ func _start() -> void:
 	for part: MeshInstance3D in _skins.keys():
 		if not is_instance_valid(part):
 			_skins.erase(part)
-		elif _skins[part].done < dents.size():
+		elif _skins[part].done < dents.size() or (_skins[part].fragile and _skins[part].breaks != _breaks):
 			work.append([part, _skins[part]])
 	if work.is_empty():
 		return
 	_busy = true
 	var list := dents.duplicate()
-	_task = WorkerThreadPool.add_task(_bend.bind(work, list, _broken.duplicate(), _cracked.duplicate(), _age))
+	_task = WorkerThreadPool.add_task(_bend.bind(work, list, _broken.duplicate(), _breaks, _age))
 
 
 ## Runs on a worker thread.
-func _bend(work: Array, list: Array, broken: Dictionary, cracked: Dictionary, age: int) -> void:
+func _bend(work: Array, list: Array, broken: Dictionary, breaks: int, age: int) -> void:
 	for item in work:
 		var skin: Bendable = item[1]
 		if skin.rest.is_empty():
 			_unpack(skin)
+		var changed := skin.fragile and skin.breaks != breaks
 		for i in range(skin.done, list.size()):
-			_press(skin, list[i])
+			changed = _press(skin, list[i]) or changed
 		skin.done = list.size()
+		skin.breaks = breaks
 		skin.bent = []
-		for surface in skin.surfaces:
-			skin.bent.append([_facets(skin, surface[0], surface[1], broken, cracked), surface[1]])
+		if changed: # most of the car is nowhere near a small knock
+			for surface in skin.surfaces:
+				skin.bent.append([_facets(skin, surface[0], surface[1], broken), surface[1]])
 	_finish.call_deferred(work, age)
 
 
@@ -317,7 +488,7 @@ func _finish(work: Array, age: int) -> void:
 	_busy = false
 	if age == _age:
 		for item in work:
-			if is_instance_valid(item[0]) and _skins.get(item[0]) == item[1]:
+			if is_instance_valid(item[0]) and _skins.get(item[0]) == item[1] and not item[1].bent.is_empty():
 				var mesh := ArrayMesh.new()
 				for surface in item[1].bent:
 					if surface[0].is_empty():
@@ -364,15 +535,11 @@ func _unpack(skin: Bendable) -> void:
 	skin.shade.fill(1.0)
 
 
-func _press(skin: Bendable, dent: Dictionary) -> void:
+## Returns whether it moved anything.
+func _press(skin: Bendable, dent: Dictionary) -> bool:
+	var changed := false
 	var points := skin.points
 	var shade := skin.shade
-	if dent.has("soot"):
-		for i in points.size():
-			var near: float = 1.0 - smoothstep(0.35, 1.0, points[i].distance_to(dent.at) / dent.radius)
-			shade[i] = minf(shade[i], 1.0 - dent.soot * near)
-		skin.shade = shade
-		return
 	var rest := skin.rest
 	var hood := skin.hood
 	for i in points.size():
@@ -380,6 +547,7 @@ func _press(skin: Bendable, dent: Dictionary) -> void:
 		var to := moved(p, dent, hood)
 		if to == p:
 			continue
+		changed = true
 		var off := to - rest[i]
 		if off.length_squared() > MOST * MOST:
 			to = rest[i] + off.limit_length(MOST)
@@ -388,10 +556,11 @@ func _press(skin: Bendable, dent: Dictionary) -> void:
 		shade[i] = minf(shade[i], 1.0 - minf(to.distance_to(p) * 0.9, 0.4))
 	skin.points = points
 	skin.shade = shade
+	return changed
 
 
 ## The bent points as flat faces again, each with its own new direction.
-func _facets(skin: Bendable, corners: PackedInt32Array, material: Material, broken: Dictionary, cracked: Dictionary) -> Array:
+func _facets(skin: Bendable, corners: PackedInt32Array, material: Material, broken: Dictionary) -> Array:
 	var points := skin.points
 	var shade := skin.shade
 	var vertices := PackedVector3Array()
@@ -423,8 +592,6 @@ func _facets(skin: Bendable, corners: PackedInt32Array, material: Material, brok
 					var out := absf(middle.y - panes[pane].y) / 0.24
 					if chance > 0.55 * smoothstep(0.35, 0.9, out) + 0.03:
 						continue
-				elif cracked.has(pane):
-					normal = (normal + Vector3(chance - 0.5, fposmod(chance * 7.3, 1.0) - 0.5, fposmod(chance * 13.7, 1.0) - 0.5) * 0.35).normalized()
 		vertices[n] = a
 		vertices[n + 1] = b
 		vertices[n + 2] = c
@@ -464,18 +631,22 @@ static func pane_at(p: Vector3) -> String:
 
 func _break_things(dent: Dictionary) -> void:
 	if dent.has("blast"):
-		for key in panes.keys() + lamps.keys():
+		for key in panes.keys() + lamps.keys() + MIRRORS:
 			_broken[key] = true
-	else:
+		_breaks += 1
+	elif not dent.has("ding"):
 		for pane: String in panes:
 			if moved(panes[pane], dent, false, true).distance_to(panes[pane]) > BREAKS_GLASS:
-				_broken[pane] = true
+				_break(pane, panes[pane])
 		for lamp: String in lamps:
 			if moved(lamps[lamp], dent, false, true).distance_to(lamps[lamp]) > BREAKS_LAMP:
-				_broken[lamp] = true
+				_break(lamp, lamps[lamp])
 		# A hard blow to the nose twists the frame of the windshield.
 		if dent.nose and dent.depth > 0.2:
-			_cracked["front"] = true
+			if _glass.is_empty():
+				_find_glass()
+			if not _broken.has("front"):
+				_crack(Vector3(clampf(dent.at.x, -0.5, 0.5), 0.5, -0.5), 0.3 + dent.depth)
 	_show_lamps()
 
 
@@ -493,6 +664,8 @@ func is_broken(part: String) -> bool:
 
 ## Wheels near the blow are knocked back and out of line.
 func _bend_wheels(dent: Dictionary) -> void:
+	if dent.get("body_only", false):
+		return
 	for wheel in _car.wheels:
 		var side := signf(wheel.position.x)
 		if dent.has("blast"):
@@ -513,7 +686,7 @@ func _bend_wheels(dent: Dictionary) -> void:
 # --- The shape that hits things ------------------------------------------------------------
 
 func _dent_shape(dent: Dictionary) -> void:
-	if dent.has("blast") or dent.depth < 0.05 or absf(dent.dir.y) > 0.8:
+	if dent.has("blast") or dent.has("ding") or dent.depth < 0.05 or absf(dent.dir.y) > 0.8:
 		return
 	if _cells.is_empty():
 		_cut_shape()

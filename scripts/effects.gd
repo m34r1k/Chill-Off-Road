@@ -34,6 +34,10 @@ static func burst(parent: Node, at: Vector3, kind: String, push: Vector3, color 
 			# The air blows dust and scraps of rubber out from under the rim.
 			_spray(parent, at, direction + Vector3.UP * 0.3, "chip", Color(0.12, 0.12, 0.12), roundi(18 * strength), Vector2(2.0, 5.5), Vector2(0.02, 0.055), 45.0)
 			_puffs(parent, at, direction, Color(color.lightened(0.35), 0.55), roundi(12 * strength), 0.9)
+		"dust":
+			_puffs(parent, at, direction, Color(color, 0.5), roundi(14 * strength), 1.6)
+		"glass":
+			_spray(parent, at, direction, "chip", Color(0.7, 0.8, 0.78), roundi(34 * strength), Vector2(0.8, 3.6), Vector2(0.012, 0.035), 70.0, -9.8, 1.0)
 		"paint":
 			_spray(parent, at, -direction, "chip", color, roundi(8 * strength), Vector2(1.0, 3.0), Vector2(0.03, 0.07), 60.0)
 
@@ -90,7 +94,7 @@ static func make_smoke(dark: bool) -> GPUParticles3D:
 
 
 static func make_fire() -> GPUParticles3D:
-	var fire := _emitter(null, "flame", 90, 0.9)
+	var fire := _emitter(null, "flame", 140, 0.9)
 	var m := _process(fire, Vector3.UP, 12.0, Vector2(0.5, 1.5), Vector2(0.8, 1.4), Vector3(0.0, 3.5, 0.0))
 	m.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
 	m.emission_box_extents = Vector3(0.6, 0.1, 0.7)

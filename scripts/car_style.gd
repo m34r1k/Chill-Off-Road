@@ -126,7 +126,6 @@ const BODY := {
 	"Body": "body.res", "Cabin": "glass.res", "HeadlightL": "headlight_l.res", "HeadlightR": "headlight_r.res", "TailLights": "taillights.res",
 	"Snorkel": "extras/snorkel.res", "Ladder": "extras/ladder.res", "MudFlaps": "extras/mud_flaps.res",
 }
-const SCORCHED := Color(0.14, 0.12, 0.11)
 
 var _car: Car
 var _dents: CarDents
@@ -134,8 +133,6 @@ var _wheels: Array[Wheel] = []    # Front left, front right, rear left, rear rig
 var _wheel_height := 0.0          # Of the wheels' mounts, at standard ride height.
 var _exhaust: MeshInstance3D
 var _plates: Array[MeshInstance3D] = []
-var _burnt := false
-var _scorch: Tween
 
 
 func _ready() -> void:
@@ -173,27 +170,7 @@ static func paint_color() -> Color:
 func apply_settings() -> void:
 	_dress()
 	_set_up_wheels()
-	if not _burnt:
-		_colour()
-
-
-## The explosion has burnt the paint off and blackened the glass.
-func scorch() -> void:
-	_burnt = true
-	_scorch = create_tween().set_parallel()
-	for material in [paint_material, roof_material, decal_material, decal_soft_material]:
-		_scorch.tween_property(material, "albedo_color", SCORCHED, 0.6)
-	_scorch.tween_property(glass_material, "albedo_color", Color(0.05, 0.05, 0.05, 0.8), 0.6)
-	(_car.get_node("Interior") as CarInterior).scorch()
-
-
-## A fresh car, back in its own colours.
-func restore() -> void:
-	if _scorch:
-		_scorch.kill()
-	_burnt = false
 	_colour()
-	(_car.get_node("Interior") as CarInterior).restore()
 
 
 ## Everything a crash can bend goes through CarDents.

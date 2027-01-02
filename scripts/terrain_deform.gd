@@ -6,7 +6,7 @@ extends Node3D
 ## stay where they were made (the last kilometre or so of driving), so you can
 ## look back and see the way you came.
 ##
-## A rut is a strip of low, faceted geometry laid over the terrain, built a
+## A rut is a strip of low geometry laid over the terrain, built a
 ## few sections at a time as the tyre rolls on. Its shader (rut.gdshader)
 ## draws it on top of the ground beneath, the way a decal does, so the
 ## terrain chunks never need rebuilding.
@@ -37,8 +37,8 @@ const DRAW_DISTANCE := 150.0
 ## than the 0.34 m tyre, and wider still under one with little air in it.
 const PROFILE := [-0.33, -0.2, -0.15, 0.15, 0.2, 0.33]
 const RAISED := [0.0, 1.0, 0.0, 0.0, 1.0, 0.0]
-## Colour of each of the five bands across: slope, wall, floor, wall, slope.
-const BAND_COLOR := [0, 1, 2, 1, 0]
+## Colour of each of those points: 0 the ground beside it, 1 heaped edge, 2 floor.
+const POINT_COLOR := [0, 1, 2, 2, 1, 0]
 const RUT_SHADER := preload("res://shaders/rut.gdshader")
 
 var _car: Car
@@ -57,7 +57,7 @@ class Section:
 	var ground := PackedFloat32Array()  # Ground height at each PROFILE point.
 	var spread := 1.0                   # How much wider than PROFILE it is.
 	var berm := 0.0
-	var colors := []                    # [slope, wall, floor]; alpha = wetness.
+	var colors := []                    # [ground, slope, floor]; alpha = wetness.
 
 
 ## The stretch of rut one tyre is pressing.
@@ -66,7 +66,6 @@ class Rut:
 	var node: MeshInstance3D
 	var origin := Vector3.ZERO          # True world position the mesh is built around.
 	var surface := -1
-	var serial := 0
 
 
 func _ready() -> void:
@@ -155,7 +154,7 @@ func _section(at: Vector3, side: Vector3, surface: int, berm: float, wheel_index
 	return s
 
 
-## Rut colours from the ground colour, as [slope, wall, floor]. Alpha is how
+## Rut colours from the ground colour, as [ground, slope, floor]. Alpha is how
 ## wet and glossy it looks.
 func _colors(surface: int, ground: Color) -> Array:
 	var slope: Color
@@ -164,7 +163,7 @@ func _colors(surface: int, ground: Color) -> Array:
 		World.Surface.MUD:
 			# Churned edges; the bottom is dark and damp. Much shinier than this
 			# and it mirrors the sky, which turns brown mud blue.
-			slope = _wet(ground.darkened(0.1), 0.0)
+			slope = _wet(ground.darkened(0.18), 0.0)
 			floor = _wet(ground.darkened(0.1).lerp(Color(0.24, 0.15, 0.08), 0.45), 0.1)
 		World.Surface.SAND:
 			# Loose, pale sand pushed up; the packed bottom a shade darker.
@@ -174,7 +173,7 @@ func _colors(surface: int, ground: Color) -> Array:
 			# Fresh snow heaped up bright; the pressed bottom a cool blue-grey.
 			slope = _wet(ground.lightened(0.02), 0.0)
 			floor = _wet(ground.darkened(0.12).lerp(Color(0.66, 0.72, 0.82), 0.12), 0.1)
-	return [slope, slope.lerp(floor, 0.5), floor]
+	return [_wet(ground, 0.0), slope, floor]
 
 
 func _wet(color: Color, wetness: float) -> Color:
@@ -226,7 +225,6 @@ func _attach_node(rut: Rut) -> void:
 	add_child(node)
 	# Neighbouring ruts get different nudges toward the camera (see the shader).
 	node.set_instance_shader_parameter("layer", float(_serial % 6))
-	rut.serial = _serial
 	_serial += 1
 	rut.node = node
 
@@ -239,23 +237,33 @@ func _rebuild(rut: Rut) -> void:
 	var vertices := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var colors := PackedColorArray()
-	var previous := _row(rut.sections[0], rut.origin)
-	for k in range(1, rut.sections.size()):
+	var indices := PackedInt32Array()
+	var across := PROFILE.size()
+	for section in rut.sections:
+		vertices.append_array(_row(section, rut.origin))
+	for k in rut.sections.size():
 		var section := rut.sections[k]
-		var row := _row(section, rut.origin)
-		# A faint brightness wobble along the rut, like the road's.
-		var shade := 0.97 + float(absi(hash(Vector2i(rut.serial, k))) % 1000) / 1000.0 * 0.06
-		for band in 5:
-			var c: Color = section.colors[BAND_COLOR[band]]
-			c = Color(c.r * shade, c.g * shade, c.b * shade, c.a)
-			_add_triangle(vertices, normals, colors, previous[band], previous[band + 1], row[band], c)
-			_add_triangle(vertices, normals, colors, previous[band + 1], row[band + 1], row[band], c)
-		previous = row
+		var before := maxi(k - 1, 0) * across
+		var after := mini(k + 1, rut.sections.size() - 1) * across
+		var here := k * across
+		# The lie of the land under the rut: it's shaded partly as that, so the heaped
+		# edges stay as soft as the ground they came from.
+		var land := _upward(vertices[here + across - 1] - vertices[here], vertices[after] - vertices[before])
+		for j in across:
+			var side := vertices[here + mini(j + 1, across - 1)] - vertices[here + maxi(j - 1, 0)]
+			var own := _upward(side, vertices[after + j] - vertices[before + j])
+			normals.append(land if j == 0 or j == across - 1 else land.lerp(own, 0.6).normalized())
+			colors.append(section.colors[POINT_COLOR[j]])
+			if k > 0 and j > 0:
+				var c := here + j
+				_add_triangle(indices, vertices, c - across - 1, c - across, c - 1)
+				_add_triangle(indices, vertices, c - across, c, c - 1)
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = vertices
 	arrays[Mesh.ARRAY_NORMAL] = normals
 	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_INDEX] = indices
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	mesh.surface_set_material(0, _material)
 
@@ -269,20 +277,19 @@ func _row(s: Section, origin: Vector3) -> PackedVector3Array:
 	return row
 
 
-## Adds a flat-shaded triangle facing up.
-func _add_triangle(vertices: PackedVector3Array, normals: PackedVector3Array, colors: PackedColorArray,
-		a: Vector3, b: Vector3, c: Vector3, color: Color) -> void:
-	var normal := (c - a).cross(b - a)
-	if normal.y < 0.0:
-		var swap := b
-		b = c
-		c = swap
-		normal = -normal
-	normal = normal.normalized()
-	for p in [a, b, c]:
-		vertices.append(p)
-		normals.append(normal)
-		colors.append(color)
+func _upward(a: Vector3, b: Vector3) -> Vector3:
+	var normal := a.cross(b)
+	if normal.length_squared() < 1e-10:
+		return Vector3.UP
+	return (normal if normal.y > 0.0 else -normal).normalized()
+
+
+## Adds a triangle facing up.
+func _add_triangle(indices: PackedInt32Array, vertices: PackedVector3Array, a: int, b: int, c: int) -> void:
+	if (vertices[c] - vertices[a]).cross(vertices[b] - vertices[a]).y < 0.0:
+		indices.append_array([a, c, b])
+	else:
+		indices.append_array([a, b, c])
 
 
 func _on_origin_shifted(offset: Vector3) -> void:

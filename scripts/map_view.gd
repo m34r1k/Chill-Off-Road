@@ -97,7 +97,7 @@ func toggle() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if not _open:
 		# Don't open on top of the settings menu (it pauses the game too).
-		if event.is_action_pressed("map") and not get_tree().paused:
+		if event.is_action_pressed("map") and not get_tree().paused and StartMenu.stage == StartMenu.Stage.DRIVING:
 			get_viewport().set_input_as_handled()
 			toggle()
 		return

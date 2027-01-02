@@ -137,6 +137,11 @@ func settle() -> float:
 	return squash - before
 
 
+## How much dust (x) and mud (y) lies on the rim and everything bolted to it, 0..1.
+func soil_rim(dirt: Vector2) -> void:
+	_rim.set_instance_shader_parameter("all_over", dirt)
+
+
 ## Dresses the wheel. Tyre and rim meshes are made for a 0.42 m radius.
 func set_meshes(tire: Mesh, rim: Mesh) -> void:
 	_tire.mesh = tire
@@ -408,6 +413,9 @@ func _shape_tire() -> void:
 	# Only the part of it in the plane of the wheel: a tyre can't flatten sideways.
 	var down := _ground.slide(global_basis.x).normalized()
 	_tire.set_instance_shader_parameter("contact", Vector4(down.x, down.y, down.z, squash))
+	var blur := smoothstep(8.0, 26.0, absf(_spin_speed))
+	_tire.set_instance_shader_parameter("blur", blur)
+	_rim.set_instance_shader_parameter("blur", blur)
 
 
 func _build_visual() -> void:

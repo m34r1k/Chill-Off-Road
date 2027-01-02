@@ -20,7 +20,6 @@ const SURFACE_NAMES := ["Grass", "Dirt", "Mud", "Sand", "Gravel", "Snow", "Water
 const WATER_LAYER := 2
 
 @export var target_path: NodePath
-@export var world_seed := 1337
 @export var chunk_size := 64.0
 @export var cell_size := 2.0
 @export var view_radius := 7        ## In chunks. Fog hides the edge of this.
@@ -28,6 +27,7 @@ const WATER_LAYER := 2
 @export var shift_threshold := 1024.0
 @export var build_budget_ms := 4.0  ## Main-thread time per frame for building chunks.
 
+var plan: WorldPlan        ## Which world this is.
 var gen: WorldGen
 var roads: RoadNetwork
 ## Trees that have been knocked over, so they stay down when their chunk
@@ -44,7 +44,7 @@ var _results := {}        # Vector2i -> generated data, filled by worker threads
 var _results_mutex := Mutex.new()
 var _ready_to_build: Array[Dictionary] = []
 var _max_tasks := 4
-var _ground_material: StandardMaterial3D
+var _ground_material: ShaderMaterial
 var _road_material: ShaderMaterial
 var _water_material: ShaderMaterial
 var _ice_material: ShaderMaterial
@@ -54,24 +54,54 @@ var _near_roads_at := Vector2(INF, INF)
 
 
 func _ready() -> void:
-	gen = WorldGen.new(world_seed)
+	if WorldPlan.current == null:
+		WorldPlan.current = WorldPlan.first()
+	plan = WorldPlan.current
+	fallen = plan.fallen
+	leaning = plan.leaning
+	gen = WorldGen.new(plan.number, plan.shares)
 	roads = RoadNetwork.new(gen)
 	PropLibrary.warm_up()
-	_ground_material = LowPoly.vertex_color_material()
+	_ground_material = ShaderMaterial.new()
+	_ground_material.shader = preload("res://shaders/ground.gdshader")
+	_ground_material.set_shader_parameter("strata", PackedColorArray(WorldGen.STRATA))
+	_ground_material.set_shader_parameter("granite", PackedColorArray(WorldGen.GRANITE))
 	_road_material = ShaderMaterial.new()
 	_road_material.shader = preload("res://shaders/road.gdshader")
 	_road_material.set_shader_parameter("mud_color", RoadNetwork.MUD_COLOR)
+	_road_material.render_priority = -1 # below the water of a ford
+	var grain := _make_grain()
+	for material: ShaderMaterial in [_ground_material, _road_material]:
+		material.set_shader_parameter("grain", grain)
+		material.set_shader_parameter("chunk", chunk_size)
 	_water_material = ShaderMaterial.new()
 	_water_material.shader = preload("res://shaders/water.gdshader")
 	_ice_material = ShaderMaterial.new()
 	_ice_material.shader = preload("res://shaders/ice.gdshader")
 	_target = get_node(target_path)
 	_max_tasks = clampi(OS.get_processor_count() - 2, 2, 8)
-	# Start somewhere peaceful: on a road through the nearest calm meadow.
+	# Start where the player left off, or else somewhere peaceful, on a road.
 	# That spot becomes the scene origin.
-	_spawn_world = _find_spawn()
-	_snap_spawn_to_road()
+	if plan.has_spot:
+		_spawn_world = Vector3(plan.spot.x, 0.0, plan.spot.y)
+		spawn_yaw = plan.yaw
+		if water_depth_local(_spawn_world) > Wading.TOO_DEEP:
+			_spawn_world = shore_near_local(_spawn_world)
+	else:
+		_spawn_world = gen.find_spawn()
+		_snap_spawn_to_road()
 	origin_offset = Vector3(_spawn_world.x, 0.0, _spawn_world.z)
+
+
+## Fine, even noise for the ground's shader.
+func _make_grain() -> ImageTexture:
+	var noise := FastNoiseLite.new()
+	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	noise.frequency = 0.03
+	noise.fractal_octaves = 4
+	var image := noise.get_seamless_image(256, 256)
+	image.generate_mipmaps()
+	return ImageTexture.create_from_image(image)
 
 
 func _exit_tree() -> void:
@@ -200,7 +230,7 @@ func ground_height_local(p: Vector3) -> float:
 	var chunk: Node3D = _chunks.get(coord)
 	if chunk == null:
 		return height_at_local(p)
-	var vertices: PackedVector3Array = chunk.get_meta("data").vertices
+	var vertices: PackedVector3Array = chunk.get_meta("data").faces
 	var cells := int(chunk_size / cell_size)
 	var gx := (p.x + origin_offset.x - coord.x * chunk_size) / cell_size
 	var gz := (p.z + origin_offset.z - coord.y * chunk_size) / cell_size
@@ -208,7 +238,7 @@ func ground_height_local(p: Vector3) -> float:
 	var iz := clampi(floori(gz), 0, cells - 1)
 	var fx := gx - ix
 	var fz := gz - iz
-	# Each cell is two triangles, (a, b, c) then (b, d, c); see _generate().
+	# Each cell is two triangles, (a, b, c) then (b, d, c); see ChunkGround.
 	var i := (iz * cells + ix) * 6
 	if fx + fz <= 1.0:
 		var a := vertices[i].y
@@ -239,7 +269,8 @@ func _roads_near(x: float, z: float) -> RoadNetwork.Field:
 	var here := Vector2(x, z)
 	if here.distance_to(_near_roads_at) > 40.0:
 		_near_roads_at = here
-		_near_roads = RoadNetwork.Field.new(roads.roads_near(Rect2(here - Vector2.ONE * 70.0, Vector2.ONE * 140.0)))
+		var area := Rect2(here - Vector2.ONE * 70.0, Vector2.ONE * 140.0)
+		_near_roads = RoadNetwork.Field.new(roads.roads_near(area), area)
 	return _near_roads
 
 
@@ -375,47 +406,11 @@ func _shift(offset: Vector3) -> void:
 
 func _generate(coord: Vector2i) -> void:
 	var cells := int(chunk_size / cell_size)
-	var count := cells + 1
 	var base := Vector2(coord) * chunk_size
-	var area := Rect2(base, Vector2.ONE * chunk_size).grow(RoadNetwork.SHOULDER + 4.0)
-	var field := RoadNetwork.Field.new(roads.roads_near(area))
-
-	var heights := PackedFloat32Array()
-	heights.resize(count * count)
-	var road_distance := PackedFloat32Array()
-	road_distance.resize(count * count)
-	var weights := []
-	weights.resize(count * count)
-	for iz in count:
-		for ix in count:
-			var x := base.x + ix * cell_size
-			var z := base.y + iz * cell_size
-			var w := gen.biome_weights(x, z)
-			var i := iz * count + ix
-			weights[i] = w
-			var road := field.nearest(x, z, RoadNetwork.SHOULDER)
-			road_distance[i] = road.x
-			heights[i] = RoadNetwork.shaped_height(gen.height_with(x, z, w), road)
-
-	var vertices := PackedVector3Array()
-	var normals := PackedVector3Array()
-	var colors := PackedColorArray()
-	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(Vector3i(coord.x, coord.y, gen.world_seed))
-	for iz in cells:
-		for ix in cells:
-			var i00 := iz * count + ix
-			var i10 := i00 + 1
-			var i01 := i00 + count
-			var i11 := i01 + 1
-			var a := Vector3(ix * cell_size, heights[i00], iz * cell_size)
-			var b := Vector3((ix + 1) * cell_size, heights[i10], iz * cell_size)
-			var c := Vector3(ix * cell_size, heights[i01], (iz + 1) * cell_size)
-			var d := Vector3((ix + 1) * cell_size, heights[i11], (iz + 1) * cell_size)
-			_add_ground_triangle(vertices, normals, colors, a, b, c, [weights[i00], weights[i10], weights[i01]],
-					(road_distance[i00] + road_distance[i10] + road_distance[i01]) / 3.0, base, rng)
-			_add_ground_triangle(vertices, normals, colors, b, d, c, [weights[i10], weights[i11], weights[i01]],
-					(road_distance[i10] + road_distance[i11] + road_distance[i01]) / 3.0, base, rng)
+	# Room for the lookups just outside the chunk, and for the roads that have a say there.
+	var area := Rect2(base, Vector2.ONE * chunk_size).grow(RoadNetwork.Field.PULL + 16.0)
+	var field := RoadNetwork.Field.new(roads.roads_near(area), area)
+	var ground := ChunkGround.new(gen, roads, field, base, cells, cell_size)
 
 	var props := []
 	for item in gen.scatter(coord, chunk_size):
@@ -437,96 +432,18 @@ func _generate(coord: Vector2i) -> void:
 			item = [item[0], xform, item[2]]
 		props.append(item)
 
-	var data := {"coord": coord, "vertices": vertices, "normals": normals, "colors": colors, "props": props}
-	_add_road_surface(data, field, base)
-	_add_water(data, heights, base)
+	var data := {"coord": coord, "ground": ground.mesh_data(), "props": props}
+	data["faces"] = data.ground.faces
+	data["road"] = RoadSurface.new(ground, field, roads, gen).build()
+	_add_water(data, ground, base)
 	_results_mutex.lock()
 	_results[coord] = data
 	_results_mutex.unlock()
 
 
-func _add_ground_triangle(vertices: PackedVector3Array, normals: PackedVector3Array, colors: PackedColorArray,
-		a: Vector3, b: Vector3, c: Vector3, corner_weights: Array, road_distance: float, base: Vector2,
-		rng: RandomNumberGenerator) -> void:
-	var normal := (c - a).cross(b - a).normalized()
-	var blend := PackedFloat32Array()
-	blend.resize(WorldGen.BIOME_COUNT)
-	for i in WorldGen.BIOME_COUNT:
-		blend[i] = (corner_weights[0][i] + corner_weights[1][i] + corner_weights[2][i]) / 3.0
-	var centre := (a + b + c) / 3.0
-	var color := gen.ground_color_at(base.x + centre.x, base.y + centre.z, blend, normal.y, centre.y)
-	# Ground beside a road is a little worn and dusty, fading quickly into the wild.
-	var worn := 1.0 - smoothstep(RoadNetwork.HALF_WIDTH - 0.4, RoadNetwork.HALF_WIDTH + 2.4, road_distance)
-	if worn > 0.0:
-		color = color.lerp(roads.dirt_color(blend), worn * 0.5)
-	var k := 1.0 + rng.randf_range(-0.04, 0.04)
-	color = Color(color.r * k, color.g * k, color.b * k)
-	for p in [a, b, c]:
-		vertices.append(p)
-		normals.append(normal)
-		colors.append(color)
-
-
-## The dirt track itself: a thin ribbon laid on the flattened ground. Across it:
-## a grassy fringe matching the land beside it, a dusty verge, a wheel rut, a
-## centre strip where grass comes and goes, then the same again mirrored. The
-## outer edge wanders a little so the track never looks ruled on.
-## Each chunk draws the road segments whose middle falls inside it.
-func _add_road_surface(data: Dictionary, field: RoadNetwork.Field, base: Vector2) -> void:
-	# Ruts sit under the car's wheels, about a metre either side of the centre.
-	const ACROSS := [-1.0, -0.82, -0.54, -0.22, 0.22, 0.54, 0.82, 1.0]
-	var vertices := PackedVector3Array()
-	var normals := PackedVector3Array()
-	var colors := PackedColorArray()
-	var chunk_rect := Rect2(base, Vector2.ONE * chunk_size)
-	var offset := Vector3(base.x, 0.0, base.y)
-	for points in field.lines:
-		var n := points.size()
-		for i in n - 1:
-			var mid := (points[i] + points[i + 1]) * 0.5
-			if not chunk_rect.has_point(Vector2(mid.x, mid.z)):
-				continue
-			var weights := gen.biome_weights(mid.x, mid.z)
-			var mud := roads.mud_at(mid.x, mid.z, weights)
-			var dirt := roads.mud_color(roads.dirt_color(weights), mud, roads.softness_at(mid.x, mid.z))
-			var soak := roads.soak(weights)
-			var grass := gen.ground_color_at(mid.x, mid.z, weights, 1.0, mid.y)
-			var centre_grass := (0.2 + 0.4 * smoothstep(-0.3, 0.5, gen.variation(mid.x * 2.5, mid.z * 2.5))) * (1.0 - mud * 0.8)
-			var fringe := grass.lerp(dirt, 0.4)
-			var verge := dirt.lerp(grass, 0.15 * (1.0 - mud))
-			var rut := dirt.darkened(0.07 + mud * 0.14)
-			var middle := dirt.lerp(grass, centre_grass)
-			var band_colors := [fringe, verge, rut, middle, rut, verge, fringe]
-			var k := 0.97 + float(absi(hash(Vector2i(floori(mid.x), floori(mid.z)))) % 1000) / 1000.0 * 0.06
-			var sections := []
-			for j in [i, i + 1]:
-				var side := _road_side(points, j)
-				var p: Vector3 = points[j]
-				var wander := 1.0 + 0.14 * gen.variation(p.x * 3.0, p.z * 3.0)
-				var row := PackedVector3Array()
-				for across in ACROSS:
-					var out: float = across * (wander if absf(across) > 0.9 else 1.0)
-					row.append(p - offset + side * out * RoadNetwork.HALF_WIDTH + Vector3(0.0, road_lift(across), 0.0))
-				sections.append(row)
-			for band in 7:
-				var color: Color = band_colors[band]
-				# Alpha: how far rain can turn this band to mud (not the grassy fringe).
-				color = Color(color.r * k, color.g * k, color.b * k, 0.0 if band in [0, 6] else soak)
-				var a: Vector3 = sections[0][band]
-				var b: Vector3 = sections[0][band + 1]
-				var c: Vector3 = sections[1][band]
-				var d: Vector3 = sections[1][band + 1]
-				_add_up_triangle(vertices, normals, colors, a, b, c, color)
-				_add_up_triangle(vertices, normals, colors, b, d, c, color)
-	if not vertices.is_empty():
-		data["road_vertices"] = vertices
-		data["road_normals"] = normals
-		data["road_colors"] = colors
-
-
 ## The surface of any lake in this chunk, with the same triangles as the ground under
 ## it. It runs on a little way into the shore, which hides its edge.
-func _add_water(data: Dictionary, heights: PackedFloat32Array, base: Vector2) -> void:
+func _add_water(data: Dictionary, ground: ChunkGround, base: Vector2) -> void:
 	var cells := int(chunk_size / cell_size)
 	var count := cells + 1
 	var sheets := []
@@ -551,35 +468,12 @@ func _add_water(data: Dictionary, heights: PackedFloat32Array, base: Vector2) ->
 						var at := Vector2(k % count, k / count) * cell_size
 						vertices.append(Vector3(at.x, lake.level, at.y))
 						places.append(base + at - lake.center)
-						depths.append(Vector2(-edges[k] if lake.frozen else lake.level - heights[k], 0.0))
+						depths.append(Vector2(-edges[k] if lake.frozen else lake.level - ground.corner_height(k % count, k / count), 0.0))
 						shades.append(shade)
 		if not vertices.is_empty():
 			sheets.append({"frozen": lake.frozen, "vertices": vertices, "places": places, "depths": depths, "shades": shades})
 	if not sheets.is_empty():
 		data["water"] = sheets
-
-
-## Unit vector pointing to the road's left at point j, flat on the ground.
-func _road_side(points: PackedVector3Array, j: int) -> Vector3:
-	var before := points[maxi(j - 1, 0)]
-	var after := points[mini(j + 1, points.size() - 1)]
-	var along := Vector3(after.x - before.x, 0.0, after.z - before.z).normalized()
-	return Vector3(along.z, 0.0, -along.x)
-
-
-func _add_up_triangle(vertices: PackedVector3Array, normals: PackedVector3Array, colors: PackedColorArray,
-		a: Vector3, b: Vector3, c: Vector3, color: Color) -> void:
-	var normal := (c - a).cross(b - a)
-	if normal.y < 0.0:
-		var swap := b
-		b = c
-		c = swap
-		normal = -normal
-	normal = normal.normalized()
-	for p in [a, b, c]:
-		vertices.append(p)
-		normals.append(normal)
-		colors.append(color)
 
 
 # --- Main thread building ----------------------------------------------------
@@ -593,11 +487,15 @@ func _build_chunk(data: Dictionary) -> void:
 
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = data.vertices
-	arrays[Mesh.ARRAY_NORMAL] = data.normals
-	arrays[Mesh.ARRAY_COLOR] = data.colors
+	arrays[Mesh.ARRAY_VERTEX] = data.ground.vertices
+	arrays[Mesh.ARRAY_NORMAL] = data.ground.normals
+	arrays[Mesh.ARRAY_COLOR] = data.ground.soil
+	arrays[Mesh.ARRAY_CUSTOM0] = data.ground.rock
+	arrays[Mesh.ARRAY_TEX_UV] = data.ground.cliffs
+	arrays[Mesh.ARRAY_TEX_UV2] = data.ground.layers
+	arrays[Mesh.ARRAY_INDEX] = data.ground.indices
 	var ground_mesh := ArrayMesh.new()
-	ground_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	ground_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 	ground_mesh.surface_set_material(0, _ground_material)
 	var ground := MeshInstance3D.new()
 	ground.mesh = ground_mesh
@@ -632,12 +530,14 @@ func _build_chunk(data: Dictionary) -> void:
 			instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		chunk.add_child(instance)
 
-	if data.has("road_vertices"):
+	if not data.road.is_empty():
 		var road_arrays := []
 		road_arrays.resize(Mesh.ARRAY_MAX)
-		road_arrays[Mesh.ARRAY_VERTEX] = data.road_vertices
-		road_arrays[Mesh.ARRAY_NORMAL] = data.road_normals
-		road_arrays[Mesh.ARRAY_COLOR] = data.road_colors
+		road_arrays[Mesh.ARRAY_VERTEX] = data.road.vertices
+		road_arrays[Mesh.ARRAY_NORMAL] = data.road.normals
+		road_arrays[Mesh.ARRAY_COLOR] = data.road.colors
+		road_arrays[Mesh.ARRAY_TEX_UV] = data.road.cover
+		road_arrays[Mesh.ARRAY_INDEX] = data.road.indices
 		var road_mesh := ArrayMesh.new()
 		road_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, road_arrays)
 		road_mesh.surface_set_material(0, _road_material)
@@ -699,7 +599,7 @@ func _add_collision(chunk: Node3D) -> void:
 	body.name = "Body"
 	var ground := CollisionShape3D.new()
 	var faces := ConcavePolygonShape3D.new()
-	faces.set_faces(data.vertices)
+	faces.set_faces(data.faces)
 	ground.shape = faces
 	body.add_child(ground)
 	for sheet: Dictionary in data.get("water", []):
@@ -732,26 +632,7 @@ func _add_collision(chunk: Node3D) -> void:
 	chunk.add_child(body)
 
 
-## Searches outward from (0, 0) for gentle meadow ground to start on.
-func _find_spawn() -> Vector3:
-	for ring in range(0, 80):
-		for i in maxi(1, ring * 8):
-			var angle := TAU * i / maxf(1.0, ring * 8.0)
-			var x := cos(angle) * ring * 120.0
-			var z := sin(angle) * ring * 120.0
-			var weights := gen.biome_weights(x, z)
-			if weights[WorldGen.Biome.MEADOW] < 0.85:
-				continue
-			if gen.lakes.near(gen, x, z):
-				continue
-			var h := gen.height_with(x, z, weights)
-			var slope := absf(gen.height_at(x + 4.0, z) - h) + absf(gen.height_at(x, z + 4.0) - h)
-			if slope < 0.6:
-				return Vector3(x, h, z)
-	return Vector3.ZERO
-
-
-## Moves the spawn onto the best nearby stretch of road: calm meadow, gentle
+## Moves the spawn onto the best nearby stretch of road: in the same biome, gentle
 ## grade, not too far away. Also faces the car along the road.
 func _snap_spawn_to_road() -> void:
 	const SEARCH := 450.0
@@ -767,8 +648,8 @@ func _snap_spawn_to_road() -> void:
 			if distance > SEARCH or gen.lakes.road_floor(gen, p.x, p.z) > -INF:
 				continue
 			var grade := absf(points[i + 3].y - points[i - 3].y) / (6.0 * RoadNetwork.STEP)
-			var meadow := gen.biome_weights(p.x, p.z)[WorldGen.Biome.MEADOW]
-			var score := meadow - grade * 6.0 - distance / 1500.0
+			var homely := gen.biome_weights(p.x, p.z)[gen.main_biome()]
+			var score := homely - grade * 6.0 - distance / 1500.0
 			if score > best_score:
 				best_score = score
 				best = p

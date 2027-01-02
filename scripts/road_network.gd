@@ -147,18 +147,11 @@ func known_roads_in(rect: Rect2) -> Array[PackedVector3Array]:
 	return result
 
 
-## Distance to the nearest road centre line and that road's height there,
+## Distance to the nearest road centre line and how high the road lies there,
 ## as Vector2(distance, height). Distance is INF if no road is within `reach`.
 func query(x: float, z: float, reach: float) -> Vector2:
-	var best := Vector2(INF, 0.0)
-	for points in roads_near(Rect2(x - reach, z - reach, reach * 2.0, reach * 2.0)):
-		for i in points.size() - 1:
-			var candidate := closest_on(points, i, x, z)
-			if candidate.x < best.x:
-				best = candidate
-	if best.x > reach:
-		return Vector2(INF, 0.0)
-	return best
+	var area := Rect2(x, z, 0.0, 0.0).grow(maxf(reach, Field.PULL) + STEP * 2.0)
+	return Field.new(roads_near(area), area).nearest(x, z, reach)
 
 
 ## How much a point this far from a road takes the road's height (0..1).
@@ -177,17 +170,6 @@ static func shaped_height(natural: float, road: Vector2) -> float:
 	return lerpf(natural, road.y, blend_weight(road.x, road.y - natural))
 
 
-## Closest point on road segment i (between point i and i + 1) to (x, z),
-## as Vector2(distance, road height there).
-static func closest_on(points: PackedVector3Array, i: int, x: float, z: float) -> Vector2:
-	var a := points[i]
-	var b := points[i + 1]
-	var ab := Vector2(b.x - a.x, b.z - a.z)
-	var ap := Vector2(x - a.x, z - a.z)
-	var t := clampf(ap.dot(ab) / maxf(ab.length_squared(), 1e-6), 0.0, 1.0)
-	return Vector2((ap - ab * t).length(), lerpf(a.y, b.y, t))
-
-
 func dirt_color(weights: PackedFloat32Array) -> Color:
 	var color := Color(0.0, 0.0, 0.0)
 	for i in WorldGen.BIOME_COUNT:
@@ -196,43 +178,100 @@ func dirt_color(weights: PackedFloat32Array) -> Color:
 	return color
 
 
-## Fast nearest-road lookups for one chunk: road segments are sorted into
-## small buckets so each lookup only checks the few segments close by.
+## Fast road lookups in one area: everything is sorted into buckets, so each lookup
+## only checks what's close by.
+##
+## Every road has worked out its own height, and where two come together those rarely
+## match. So the height of the road at a spot isn't that of the nearest one. It is drawn
+## from every road round about, the near ones far more than the rest. That makes one
+## smooth height for any spot, and roads that meet always meet level.
 class Field:
-	const BUCKET := 8.0
+	const BUCKET := 18.0
+	const PULL := 24.0           ## Roads further off than this have no say in the height (m).
+	const EASE := 8.0            ## Over about how far one road's height eases into another's (m).
+	const MEET := 1.5            ## How far roads round off into each other where they meet (m).
 	var lines: Array[PackedVector3Array]
-	var buckets := {}
+	var _segments := {}          # Vector2i -> ids, as (line, point it starts from)
+	var _points := {}            # Vector2i -> every other road point
 
-	func _init(road_lines: Array[PackedVector3Array]) -> void:
+	## `area` must reach PULL further than any lookup.
+	func _init(road_lines: Array[PackedVector3Array], area: Rect2) -> void:
 		lines = road_lines
 		for li in lines.size():
 			var points := lines[li]
-			for i in points.size() - 1:
-				var mid := (points[i] + points[i + 1]) * 0.5
-				var key := Vector2i(floori(mid.x / BUCKET), floori(mid.z / BUCKET))
-				buckets.get_or_add(key, []).append(Vector2i(li, i))
+			var last := points.size() - 1
+			for i in points.size():
+				var p := points[i]
+				if not area.has_point(Vector2(p.x, p.z)):
+					continue
+				if i < last:
+					_segments.get_or_add(Vector2i(floori(p.x / BUCKET), floori(p.z / BUCKET)), []).append(Vector2i(li, i))
+				if i % 2 == 0 or i == last:
+					_points.get_or_add(Vector2i(floori(p.x / PULL), floori(p.z / PULL)), []).append(p)
 
-	func is_empty() -> bool:
-		return lines.is_empty()
-
-	## Same answer as RoadNetwork.query(), for points inside this chunk.
+	## Distance to the nearest road and the road height here; (INF, 0) if none is in reach.
 	func nearest(x: float, z: float, reach: float) -> Vector2:
-		var best := Vector2(INF, 0.0)
-		if lines.is_empty():
-			return best
-		var r := ceili((reach + RoadNetwork.STEP) / BUCKET)
+		var d := distance(x, z, reach)
+		return Vector2(d, height(x, z)) if d < INF else Vector2(INF, 0.0)
+
+	## Where roads come together this is a little less than to either of them, so they run
+	## into one another with rounded corners.
+	func distance(x: float, z: float, reach: float) -> float:
+		return INF if _segments.is_empty() else merged(distances(x, z, reach))
+
+	static func merged(apart: PackedFloat32Array) -> float:
+		var least := INF
+		for d in apart:
+			least = minf(least, d)
+		if least == INF:
+			return INF
+		var sum := 0.0
+		for d in apart:
+			if d < INF:
+				sum += exp((least - d) / MEET)
+		return maxf(least - MEET * log(sum), 0.0)
+
+	## The same for each road by itself. INF for those out of reach.
+	func distances(x: float, z: float, reach: float) -> PackedFloat32Array:
+		var least := PackedFloat32Array()
+		least.resize(lines.size())
+		least.fill(INF)
+		var spot := Vector2(x, z)
+		var r := ceili((reach + RoadNetwork.STEP * 1.5) / BUCKET)
 		var cx := floori(x / BUCKET)
 		var cz := floori(z / BUCKET)
 		for dz in range(-r, r + 1):
 			for dx in range(-r, r + 1):
-				var list = buckets.get(Vector2i(cx + dx, cz + dz))
+				var list = _segments.get(Vector2i(cx + dx, cz + dz))
 				if list == null:
 					continue
-				for id in list:
-					var candidate := RoadNetwork.closest_on(lines[id.x], id.y, x, z)
-					if candidate.x < best.x:
-						best = candidate
-		return best
+				for id: Vector2i in list:
+					var a := lines[id.x][id.y]
+					var b := lines[id.x][id.y + 1]
+					var closest := Geometry2D.get_closest_point_to_segment(spot, Vector2(a.x, a.z), Vector2(b.x, b.z))
+					least[id.x] = minf(least[id.x], spot.distance_squared_to(closest))
+		for li in least.size():
+			least[li] = sqrt(least[li]) if least[li] <= reach * reach else INF
+		return least
+
+	func height(x: float, z: float) -> float:
+		var sum := 0.0
+		var total := 0.0
+		var cx := floori(x / PULL)
+		var cz := floori(z / PULL)
+		for dz in range(-1, 2):
+			for dx in range(-1, 2):
+				var list = _points.get(Vector2i(cx + dx, cz + dz))
+				if list == null:
+					continue
+				for p: Vector3 in list:
+					var far := (p.x - x) * (p.x - x) + (p.z - z) * (p.z - z)
+					if far < PULL * PULL:
+						var w := (1.0 - far / (PULL * PULL)) / (far + EASE * EASE)
+						w *= w
+						sum += p.y * w
+						total += w
+		return sum / total if total > 0.0 else 0.0
 
 
 func _road(cell: Vector2i, dir: int) -> Dictionary:
@@ -259,7 +298,9 @@ func _lay_road(a: Vector2, b: Vector2, key: Vector3i) -> PackedVector3Array:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(Vector4i(key.x, key.y, key.z, gen.world_seed))
 	var route := PackedVector2Array([a])
-	_bend(a, b, rng, route)
+	# It may not stray further than roads_near() looks for it.
+	var room := Rect2(Vector2(key.x, key.y) * CELL, Vector2.ONE * CELL).grow_individual(CELL * 0.55, CELL * 0.55, CELL * 1.55, CELL * 1.55)
+	_bend(a, b, rng, route, room)
 	route = _smooth(route, 3)
 	var points := _resample(route)
 	_settle_heights(points)
@@ -268,7 +309,7 @@ func _lay_road(a: Vector2, b: Vector2, key: Vector3i) -> PackedVector3Array:
 
 ## Splits a->b at the midpoint that gives the gentlest climb, then repeats on
 ## each half. Appends the route after `a`, ending with `b`.
-func _bend(a: Vector2, b: Vector2, rng: RandomNumberGenerator, route: PackedVector2Array) -> void:
+func _bend(a: Vector2, b: Vector2, rng: RandomNumberGenerator, route: PackedVector2Array, room: Rect2) -> void:
 	var length := a.distance_to(b)
 	if length < 35.0:
 		route.append(b)
@@ -280,14 +321,14 @@ func _bend(a: Vector2, b: Vector2, rng: RandomNumberGenerator, route: PackedVect
 	var best_cost := INF
 	for i in 11:
 		var offset := lerpf(-spread, spread, i / 10.0) + rng.randf_range(-0.04, 0.04) * length
-		var candidate := mid + across * offset
+		var candidate := (mid + across * offset).clamp(room.position, room.end)
 		# A little randomness keeps flat-ground roads meandering naturally.
 		var cost := (_effort(a, candidate) + _effort(candidate, b)) * (1.0 + rng.randf() * 0.08)
 		if cost < best_cost:
 			best_cost = cost
 			best = candidate
-	_bend(a, best, rng, route)
-	_bend(best, b, rng, route)
+	_bend(a, best, rng, route, room)
+	_bend(best, b, rng, route, room)
 
 
 ## How hard a stretch is to drive: its length, made costlier by steep grades and by water.

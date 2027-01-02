@@ -54,6 +54,8 @@ const FAST := 32.0                     ## Speed (m/s) where the framing is at it
 
 var shake := Vector2.ZERO              ## Set by CarDamage after a crash (m).
 var inside := false                    ## The player is in the driver's seat.
+var scenic := false                    ## Shows the land as much as the car (the main menu).
+var atmosphere: Atmosphere             ## Where the sun is, to show the car from its bright side.
 
 var _target: Car
 var _yaw := 0.0
@@ -65,6 +67,7 @@ var _base_fov := 65.0
 var _follow_point := Vector3.ZERO
 var _follow_length := 7.5
 var _showing := false
+var _far := 0.0                        # Eases to 1 while it's scenic.
 var _show := 0.0                       # 0 = following the car, 1 = showing it off.
 var _show_aside := 0.0
 var _show_yaw := 0.0
@@ -139,7 +142,7 @@ func show_car(on: bool, aside := 0.0, dark := 0.0, part := "") -> void:
 		# Has to keep moving while the game is paused.
 		process_mode = Node.PROCESS_MODE_ALWAYS
 		if not _showing:
-			_show_yaw = _heading_yaw() + PI + 0.7 if _show == 0.0 else _show_yaw
+			_show_yaw = _front_yaw() if _show == 0.0 else _show_yaw
 			_show_pitch = deg_to_rad(show_pitch_deg)
 			_show_zoom = 1.0
 			_show_idle = INF
@@ -171,9 +174,18 @@ func _look_ahead() -> void:
 	_look = Vector2(0.0, deg_to_rad(inside_pitch_deg))
 
 
+## Shows the land from here on, with no gliding there.
+func open_scenic(aside: float, dark: float) -> void:
+	scenic = true
+	show_car(true, aside, dark)
+	_show = 1.0
+	_far = 1.0
+
+
 ## Jumps straight behind the car with no smoothing (used on spawn).
 func snap() -> void:
 	_yaw = _heading_yaw()
+	_show_yaw = _front_yaw()
 	_follow_point = _target.global_position + Vector3.UP * height_offset
 	_place()
 
@@ -243,6 +255,7 @@ func _process(delta: float) -> void:
 	if _showing or _show > 0.0:
 		_show = move_toward(_show, 1.0 if _showing else 0.0, delta / 0.9)
 		_show_idle += delta
+		_far = move_toward(_far, 1.0 if scenic else 0.0, delta / 1.2)
 		var turn := Input.get_axis("cam_left", "cam_right")
 		if turn != 0.0 and _part == "cabin" and inside:
 			_turn(Vector2(turn * stick_speed * delta, 0.0))
@@ -265,7 +278,7 @@ func _process(delta: float) -> void:
 				_show_yaw = lerp_angle(_show_yaw, yaw, ease_in)
 				_show_pitch = lerpf(_show_pitch, deg_to_rad(_spot[3]), ease_in)
 			else:
-				_show_yaw += show_turn * delta
+				_show_yaw += show_turn * lerpf(1.0, 0.3, _far) * delta
 				if _close > 0.0:
 					_show_pitch = lerpf(_show_pitch, deg_to_rad(show_pitch_deg), 1.0 - exp(-3.0 * delta))
 	# Everything but the cabin is shown from outside, so get out for that.
@@ -297,8 +310,10 @@ func _place() -> void:
 		var close := smoothstep(0.0, 1.0, _close)
 		var away := clampf(CarSpecs.now().show_width * 0.5 / (half_width * maxf(1.0 - _show_aside, 0.2)), 5.0, 16.0)
 		away = lerpf(away, clampf(_spot_width * 0.5 / (half_width * maxf(1.0 - _show_aside, 0.2)), 0.7, 7.0), close) * _show_zoom
+		var back := smoothstep(0.0, 1.0, _far)
+		away *= lerpf(1.0, 1.75, back)
 		var car := _target.get_global_transform_interpolated()
-		at = at.lerp((car.origin + Vector3.UP * 0.25).lerp(car * _spot_at, close), t)
+		at = at.lerp((car.origin + Vector3.UP * lerpf(0.25, 0.9, back)).lerp(car * _spot_at, close), t)
 		length = lerpf(length, away, t)
 		var turn := smoothstep(0.0, 1.0, _turned)
 		offset = offset.lerp(Vector2(-_show_aside * half_width * away * (1.0 - turn), 0.0), t)
@@ -387,6 +402,17 @@ func _look_direction() -> float:
 
 
 ## Yaw that puts the camera directly behind the car's nose.
+## Looks at the car's face from a little to one side: the one the sun is on.
+func _front_yaw() -> float:
+	var front := _heading_yaw() + PI
+	var sun := atmosphere.sun_direction() if atmosphere else Vector3.DOWN
+	var other := front - 0.7
+	front += 0.7
+	if sun.y > -0.1 and Vector2(sin(other), cos(other)).dot(Vector2(sun.x, sun.z)) > Vector2(sin(front), cos(front)).dot(Vector2(sun.x, sun.z)):
+		return other
+	return front
+
+
 func _heading_yaw() -> float:
 	var nose := -_target.get_global_transform_interpolated().basis.z
 	return atan2(-nose.x, -nose.z)

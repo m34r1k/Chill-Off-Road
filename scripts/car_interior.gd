@@ -74,7 +74,7 @@ const DAYLIGHT := 1.0         ## Light that finds its way in through the windows
 const MIRROR_AT := Vector3(0.0, 0.8735, -0.2)
 const MIRROR_TILT := 0.12
 const MIRROR_SIZE := Vector2(0.208, 0.05)
-const MIRROR_NEAR := 8.0       ## From outside, the door mirrors work up to this far away (m).
+const MIRROR_NEAR := 20.0      ## From outside, the door mirrors work up to this far away (m): further than the camera goes.
 ## What the cabin is made of, to blacken it after an explosion.
 const MATERIALS := ["seat", "seat_side", "inlay", "plastic", "liner", "carpet", "leather", "suede", "wood", "mirror", "gauge", "screen", "glow", "needle", "cabin_lamp"]
 const SCORCHED := Color(0.02, 0.019, 0.018)
@@ -137,7 +137,8 @@ var _materials := {}           # Each material, and its color when it isn't burn
 var _turn := 0                 # Whose turn it is to be drawn.
 var _burnt := 0.0
 var _burning: Tween
-var _moved := false            # A crash has shifted things in here.
+var _dented := 0               # How many dents things in here have been shifted for.
+var _mirror_cracks: Array[ShaderMaterial] = []  # Left and right.
 
 var _wanted := false
 var _open := 0.0
@@ -219,6 +220,11 @@ func _ready() -> void:
 		var turn := Basis(Vector3.UP, -CabinLayout.SIDE_MIRROR_TURN * side)
 		var at: Vector3 = CabinLayout.SIDE_MIRROR_AT * Vector3(side, 1.0, 1.0) + turn * Vector3(0.0, 0.0, CabinLayout.SIDE_MIRROR_FACE + 0.001)
 		_build_mirror(_door if side < 0.0 else self, at, turn, CabinLayout.SIDE_MIRROR_SIZE, 19.0, Vector2(-0.06, 0.13 * side), 170)
+		var cracks := CarMarks.crack_layer()
+		cracks.set_shader_parameter("hits", [Vector4(0.028 * side, 0.014, 0.0, 0.16)])
+		cracks.set_shader_parameter("count", 1)
+		cracks.set_shader_parameter("thin", 0.0007)
+		_mirror_cracks.append(cracks)
 	for file: String in MATERIALS:
 		var material: StandardMaterial3D = load("res://models/materials/%s.tres" % file)
 		_materials[material] = material.albedo_color
@@ -233,6 +239,7 @@ func _build_mirror(parent: Node3D, at: Vector3, turn: Basis, size: Vector2, view
 	var picture := SubViewport.new()
 	picture.size = Vector2i(roundi(pixels * size.x / size.y), pixels)
 	picture.positional_shadow_atlas_size = 0
+	picture.msaa_3d = Viewport.MSAA_2X
 	picture.render_target_update_mode = SubViewport.UPDATE_ONCE
 	add_child(picture)
 	var camera := Camera3D.new()
@@ -242,14 +249,12 @@ func _build_mirror(parent: Node3D, at: Vector3, turn: Basis, size: Vector2, view
 	picture.add_child(camera)
 	var glass := QuadMesh.new()
 	glass.size = size
-	var material := StandardMaterial3D.new()
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.disable_fog = true
-	material.albedo_texture = picture.get_texture()
-	material.uv1_scale = Vector3(-1.0, 1.0, 1.0)
-	material.uv1_offset = Vector3(1.0, 0.0, 0.0)
-	glass.material = material
+	var material := ShaderMaterial.new()
+	material.shader = preload("res://shaders/mirror.gdshader")
+	material.set_shader_parameter("picture", picture.get_texture())
+	material.set_shader_parameter("size", size)
 	var node := _small(parent)
+	node.material_override = material
 	node.mesh = glass
 	node.visible = false
 	_mirrors.append({"glass": node, "picture": picture, "camera": camera, "at": at, "turn": turn, "reach": size.x * 0.48,
@@ -354,10 +359,10 @@ func set_decal(mesh: Mesh) -> void:
 	_dents.wear(_door_decal, mesh)
 
 
-## The explosion took the cabin with it: everything's black and nothing glows.
+## The fire has reached the cabin: everything goes black and nothing glows.
 func scorch() -> void:
 	_burning = create_tween()
-	_burning.tween_method(_burn, 0.0, 1.0, 0.6)
+	_burning.tween_method(_burn, 0.0, 1.0, 2.5)
 
 
 func restore() -> void:
@@ -432,10 +437,8 @@ func _process(delta: float) -> void:
 		_open = move_toward(_open, 1.0, delta / OPEN_TIME)
 	_door.rotation.y = -DOOR_OPEN * (_open * _open * (3.0 - 2.0 * _open))
 
-	# The steering wheel turns a lot further than the front wheels do.
-	var steer := (_car.wheels[0].rotation.y + _car.wheels[1].rotation.y) * 0.5 if _car.wheels.size() > 1 else 0.0
 	var size := _wheel.scale
-	_wheel.basis = Basis(Vector3.RIGHT, -CabinLayout.WHEEL_TILT) * Basis(Vector3.BACK, steer * 6.0) * Basis.from_scale(size)
+	_wheel.basis = Basis(Vector3.RIGHT, -CabinLayout.WHEEL_TILT) * Basis(Vector3.BACK, -deg_to_rad(_car.steering.wheel)) * Basis.from_scale(size)
 	_move_lever(delta)
 	_pulled = move_toward(_pulled, 1.0 if _car.handbrake_pulled else 0.0, delta * 6.0)
 	_handbrake.rotation.x = lerpf(0.06, 0.55, _pulled)
@@ -470,9 +473,14 @@ func _process(delta: float) -> void:
 	if _until_text <= 0.0:
 		_until_text = 0.2
 		_write()
-	if _dents.is_dented() or _moved:
+	if _dents.dents.size() != _dented:
 		_place_still_things()
-		_moved = _dents.is_dented()
+		_dented = _dents.dents.size()
+	for i in 2:
+		var cracks := _mirror_cracks[i] if _dents.is_broken(CarDents.MIRRORS[i]) else null
+		var mirror: Material = _mirrors[i + 1].glass.material_override
+		if mirror.next_pass != cracks:
+			mirror.next_pass = cracks
 
 
 ## The lever follows the gears: P R N D for an automatic, the whole H for a manual.
@@ -549,8 +557,8 @@ func _dangle(delta: float) -> void:
 				_tilts[i].set_meta("angle", lerp_angle(_tilts[i].get_meta("angle", 0.0), angles[i], 1.0 - exp(-8.0 * delta)))
 
 
-## Keeps the mirrors looking back. They take turns, one each frame: they're small,
-## and each is a picture of the whole world.
+## Keeps the mirrors looking back. The ones in view take turns, one each frame: they're
+## small, and each is a picture of the whole world.
 func _reflect() -> void:
 	var from_seat := inside > 0.3 or _open > 0.3
 	var eye := get_viewport().get_camera_3d()
@@ -559,12 +567,21 @@ func _reflect() -> void:
 		# The glass only shows from behind.
 		var at := _car.to_local(eye.global_position)
 		near = at.z > CabinLayout.SIDE_MIRROR_AT.z and at.length() < MIRROR_NEAR
+	var next := -1
 	for i in _mirrors.size():
 		var glass: MeshInstance3D = _mirrors[i].glass
-		glass.visible = _burnt == 0.0 and (from_seat if i == 0 else near)
-	_turn = (_turn + 1) % _mirrors.size()
-	var mirror := _mirrors[_turn]
-	if mirror.glass.visible:
+		# The door mirrors always show their picture, even while it isn't kept up to date:
+		# swapping it for plain glass at some distance is something you'd notice.
+		glass.visible = _burnt == 0.0 and (from_seat or i > 0)
+	for k in _mirrors.size():
+		var i := (_turn + 1 + k) % _mirrors.size()
+		var glass: MeshInstance3D = _mirrors[i].glass
+		if near and glass.visible and (eye == null or eye.is_position_in_frustum(glass.global_position)):
+			next = i
+			break
+	if next >= 0:
+		_turn = next
+		var mirror := _mirrors[next]
 		var car := _car.get_global_transform_interpolated().orthonormalized()
 		var place: Transform3D = mirror.glass.transform
 		if mirror.glass.get_parent() == _door:
@@ -656,6 +673,10 @@ func _place_still_things() -> void:
 	for mirror in _mirrors:
 		var glass: MeshInstance3D = mirror.glass
 		glass.transform = _lying(mirror.at, mirror.turn, mirror.reach)
+		# As crushed as what it sits in.
+		var across: Vector3 = (mirror.turn as Basis).x * mirror.reach
+		var size: float = _dents.where(mirror.at + across).distance_to(_dents.where(mirror.at - across)) / (2.0 * mirror.reach)
+		glass.scale = Vector3(clampf(size, 0.6, 1.0), clampf(size, 0.8, 1.0), 1.0)
 		if glass.get_parent() == _door:
 			glass.position -= CabinLayout.DOOR_HINGE
 	_cup.position = _dents.where(CabinLayout.CUP_AT)

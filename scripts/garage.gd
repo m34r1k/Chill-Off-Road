@@ -52,7 +52,7 @@ static var cars: Array[Dictionary] = [
 	},
 	{
 		"id": "dingo", "brand": "Hollis", "name": "Dingo", "kind": "Pickup",
-		"about": "The Marmot's working sister. Two seats, a long wheelbase and room for a load.",
+		"about": "The Marmot's working sister. Two seats and room for a load.",
 		"presets": [
 			{"name": "Stock", "about": "Just as it left the factory.", "set": {
 				"paint": "Dune", "rim": "Steel", "roof": "Bare", "engine": "Turbo diesel"}},

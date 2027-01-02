@@ -10,7 +10,6 @@ extends RigidBody3D
 @export var throttle_speed := 4.0    ## How quickly the throttle opens, so a key isn't a hammer (per second).
 
 @export_group("Steering")
-@export var steer_speed := 3.5       ## How quickly the wheels turn toward the input (per second).
 
 @export_group("Handling")
 @export var center_of_mass_offset := Vector3(0.0, -0.4, 0.0)
@@ -42,7 +41,7 @@ var gas_pedal := 0.0
 var brake_pedal := 0.0
 var handbrake_pulled := false
 
-var _steer := 0.0
+var steering := Steering.new()
 var _throttle := 0.0
 var _last_speed := 0.0
 var _gaining := 0.0                 # Forward acceleration, smoothed (m/s²).
@@ -71,9 +70,6 @@ const TIPS_FROM := 0.57
 const TIPS_BY := 0.17
 const TIPPED_WEIGHT := 0.05
 
-## Furthest the front wheels turn at each speed: [m/s, degrees]. Any more and
-## they'd only slide.
-const STEERING := [[0.0, 34.0], [12.0, 20.0], [20.0, 11.0], [30.0, 6.0], [45.0, 3.4], [65.0, 2.2]]
 const STANDS := 0.93                  ## Roughly how high the car's middle is over the ground (m).
 const HOLD_TO_SWITCH := 0.45          ## With a controller (s).
 const REVERSE_SPEED := 9.0            ## Where the throttle eases off when backing up (m/s).
@@ -134,7 +130,13 @@ func _become(id: String) -> void:
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
 	replaced.emit()
-	if not _recovering:
+	if _recovering:
+		return
+	# While paused nothing would let it down onto its springs, so it keeps the pose the
+	# last car had on them, as long as there's room for it.
+	var at_rest := get_tree().paused and grounded_wheel_count() == wheels.size()
+	var moved := _beside_things(global_transform, STANDS).origin - global_position
+	if not at_rest or Vector2(moved.x, moved.z).length() > 0.01:
 		_stand(STANDS)
 
 
@@ -200,17 +202,13 @@ func _physics_process(delta: float) -> void:
 	var shares := _share_out(torque / radius * mass / (mass + inertia / (radius * radius)))
 	var brake_per_wheel := brake_force * braking / wheels.size()
 
-	# Steering gets gentler as speed rises.
 	var steer_input := 0.0 if wrecked else Input.get_axis("steer_left", "steer_right")
-	# Bent front wheels make it heavy, and it won't turn all the way.
-	var bend := (wheels[0].bent() + wheels[1].bent()) * 0.5
-	_steer = move_toward(_steer, steer_input, steer_speed * (1.0 - 0.6 * bend) * delta)
-	var steer_angle := deg_to_rad(_steering_lock(absf(speed))) * _steer * (1.0 - 0.35 * bend)
+	steering.step(steer_input, speed, (wheels[0].bent() + wheels[1].bent()) * 0.5, delta)
 
 	for i in wheels.size():
 		var wheel := wheels[i]
 		if wheel.steers:
-			wheel.rotation.y = -steer_angle
+			wheel.rotation.y = -steering.front
 		wheel.simulate(self, shares[i], brake_per_wheel, hold, 0.0 if hold else _scrub(i), drivetrain.spin_inertia() / wheels.size(), delta)
 		if not wheel.grounded and shares[i] == 0.0 and brake_per_wheel == 0.0:
 			wheel.turn_with(speed / radius, delta)
@@ -298,13 +296,6 @@ func _scrub(index: int) -> float:
 	return clampf((other.ground_speed - own.ground_speed) * 0.5 * drag, -most, most)
 
 
-func _steering_lock(speed: float) -> float:
-	for i in STEERING.size() - 1:
-		if speed < STEERING[i + 1][0]:
-			return lerpf(STEERING[i][1], STEERING[i + 1][1], inverse_lerp(STEERING[i][0], STEERING[i + 1][0], speed))
-	return STEERING[-1][1]
-
-
 ## Speed along the car's nose (m/s). Negative when reversing.
 func forward_speed() -> float:
 	return -global_basis.z.dot(linear_velocity)
@@ -345,6 +336,7 @@ func place(xform: Transform3D) -> void:
 	global_transform = xform
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
+	steering.center()
 	_tip()
 	reset_physics_interpolation()
 
@@ -477,6 +469,11 @@ func _harden_tires(on: bool) -> void:
 			_tires[i].disabled = not on
 			if on:
 				_tires[i].position = wheels[i].hub().origin
+
+
+## Is this one of the wheels, and not the body? `shape` is what a contact gives.
+func is_tire(shape: int) -> bool:
+	return shape_owner_get_owner(shape_find_owner(shape)) in _tires
 
 
 ## In Chill mode a flipped car is put back on its wheels. In Real mode it stays as it

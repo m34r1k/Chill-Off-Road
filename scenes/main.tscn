@@ -14,6 +14,8 @@
 [ext_resource type="Script" path="res://scripts/car_damage.gd" id="12_damage"]
 [ext_resource type="Script" path="res://scripts/terrain_deform.gd" id="13_deform"]
 [ext_resource type="Script" path="res://scripts/wading.gd" id="14_wading"]
+[ext_resource type="Script" path="res://scripts/car_dirt.gd" id="16_dirt"]
+[ext_resource type="Script" path="res://scripts/start_menu.gd" id="15_start"]
 
 [sub_resource type="ShaderMaterial" id="SkyMat"]
 shader = ExtResource("6_sky")
@@ -138,3 +140,19 @@ script = ExtResource("14_wading")
 car_path = NodePath("../Car")
 world_path = NodePath("../World")
 damage_path = NodePath("../Damage")
+
+[node name="Dirt" type="Node3D" parent="."]
+script = ExtResource("16_dirt")
+car_path = NodePath("../Car")
+world_path = NodePath("../World")
+atmosphere_path = NodePath("../Atmosphere")
+terrain_fx_path = NodePath("../TerrainFX")
+damage_path = NodePath("../Damage")
+
+[node name="Start" type="CanvasLayer" parent="."]
+script = ExtResource("15_start")
+menu_path = NodePath("../Menu")
+camera_path = NodePath("../CameraRig")
+hud_path = NodePath("../HUD")
+atmosphere_path = NodePath("../Atmosphere")
+world_path = NodePath("../World")
